@@ -1,0 +1,24 @@
+{
+  "name": "Visor de Bolsillo · Casa del Moto Méndez",
+  "short_name": "Moto Méndez 360",
+  "description": "Recorrido patrimonial 360° HD de la Casa del Moto Méndez en San Lorenzo, Tarija, con viaje temporal 1820 y Guía IA bilingüe.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0E0E10",
+  "theme_color": "#0E0E10",
+  "lang": "es-BO",
+  "icons": [
+    {
+      "src": "/assets/images/thumbs/fachada-principal.webp",
+      "sizes": "160x160",
+      "type": "image/webp"
+    },
+    {
+      "src": "/assets/images/intro-fachada.webp",
+      "sizes": "1280x720",
+      "type": "image/webp",
+      "purpose": "any"
+    }
+  ]
+}

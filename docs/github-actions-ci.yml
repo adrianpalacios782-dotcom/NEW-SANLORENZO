@@ -1,0 +1,40 @@
+name: CI · Visor de Bolsillo
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    name: Assets, Build, Typecheck, Tests & AI Evals
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify asset budgets & ASCII kebab-case
+        run: node scripts/check-assets.mjs
+
+      - name: Build all workspaces
+        run: pnpm -r build
+
+      - name: Strict TypeScript check
+        run: pnpm -r typecheck
+
+      - name: Run unit tests & anti-hallucination AI Evals
+        run: pnpm -r test

@@ -1,0 +1,24 @@
+{
+  "name": "visor-de-bolsillo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Visor de Bolsillo — Arquitectura Antigravedad (Zero-Weight 360° Mobile Heritage + Streaming AI Guide)",
+  "packageManager": "pnpm@10.6.5",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "dev:server": "pnpm --filter @visor/server dev",
+    "dev:web": "pnpm --filter @visor/web dev",
+    "build": "pnpm --filter @visor/shared build && pnpm --filter @visor/server build && pnpm --filter @visor/web build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "check:assets": "node scripts/check-assets.mjs",
+    "clean": "pnpm -r clean"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}

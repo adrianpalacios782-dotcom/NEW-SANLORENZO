@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.turbo/
+.vite/
+*.log
+.env
+.env.local
+.DS_Store
+coverage/
+*.tsbuildinfo
+SAN-LORENZO-main/
+

@@ -1,0 +1,211 @@
+import {
+  BackSide,
+  CylinderGeometry,
+  DataTexture,
+  ShaderMaterial,
+  SphereGeometry,
+  Vector2,
+  type BufferGeometry,
+  type IUniform,
+  type Texture,
+} from 'three';
+import type { PanoramaProjection } from '@visor/shared';
+
+export interface PanoramaShaderUniforms {
+  [uniform: string]: IUniform<unknown>;
+  uTexPresent: IUniform<Texture>;
+  uTex1820: IUniform<Texture>;
+  uTexNextPresent: IUniform<Texture>;
+  uTexNext1820: IUniform<Texture>;
+  /** 1.0 / vec2(width, height) de la textura activa para Contrast-Adaptive Sharpening */
+  uTexelSize: IUniform<Vector2>;
+  /** Intensidad de nitidez adaptativa (0.0 .. 0.5) */
+  uSharpness: IUniform<number>;
+  /** 0.0 = Hoy (Gravedad normal), 1.0 = Antigravedad 1820 */
+  uEraMix: IUniform<number>;
+  /** 0.0 = Sala actual, 1.0 = Sala siguiente (crossfade + zoom <300ms) */
+  uRoomTransition: IUniform<number>;
+  /** Tiempo de shader (solo avanza durante ventanas activas; 0 FPS en reposo) */
+  uTime: IUniform<number>;
+}
+
+const VERTEX_SHADER = /* glsl */ `
+  precision highp float;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+/**
+ * Fragment Shader Antigravedad HD (highp + sRGB colorspace + CAS sharpening).
+ *
+ * Correcciones clave de calidad fotográfica:
+ * 1. `precision highp float`: evita cuantización de coordenadas UV en texturas 4096px.
+ * 2. `#include <colorspace_fragment>`: preserva el rango dinámico y brillo sRGB real.
+ * 3. Contrast-Adaptive Sharpening ligero (5 muestras): realza madera, piedra y carteles
+ *    sin halos ni ruido y sin romper el presupuesto 0 FPS en reposo.
+ */
+const FRAGMENT_SHADER = /* glsl */ `
+  precision highp float;
+
+  uniform sampler2D uTexPresent;
+  uniform sampler2D uTex1820;
+  uniform sampler2D uTexNextPresent;
+  uniform sampler2D uTexNext1820;
+  uniform vec2 uTexelSize;
+  uniform float uSharpness;
+  uniform float uEraMix;
+  uniform float uRoomTransition;
+  uniform float uTime;
+
+  varying vec2 vUv;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  vec3 sampleCrisp(sampler2D tex, vec2 uv) {
+    vec3 c = texture2D(tex, uv).rgb;
+    if (uSharpness <= 0.001) return c;
+
+    // Filtro de nitidez adaptativo ligero (unsharp mask acotado para evitar halos)
+    vec3 n = texture2D(tex, uv + vec2(0.0, uTexelSize.y)).rgb;
+    vec3 s = texture2D(tex, uv - vec2(0.0, uTexelSize.y)).rgb;
+    vec3 e = texture2D(tex, uv + vec2(uTexelSize.x, 0.0)).rgb;
+    vec3 w = texture2D(tex, uv - vec2(uTexelSize.x, 0.0)).rgb;
+
+    vec3 blur = (n + s + e + w) * 0.25;
+    vec3 detail = clamp(c - blur, -0.09, 0.09);
+    return max(vec3(0.0), c + detail * uSharpness);
+  }
+
+  vec3 sampleSpace(sampler2D texA, sampler2D texB, vec2 uv, float era) {
+    vec3 colPresent = sampleCrisp(texA, uv);
+
+    if (era <= 0.002) {
+      return colPresent;
+    }
+
+    // Ondulación gravitacional solo durante la transición entre épocas
+    float wavePulse = sin(era * 3.14159265);
+    vec2 uv1820 = uv;
+    if (wavePulse > 0.02) {
+      uv1820 += vec2(0.0, sin(uv.x * 22.0 + uTime * 2.0) * 0.0025 * wavePulse);
+    }
+
+    vec3 col1820 = sampleCrisp(texB, uv1820);
+    vec3 blended = mix(colPresent, col1820, smoothstep(0.0, 1.0, era));
+
+    // Atmósfera luminosa de 1820 (luz dorada chapaca, conservando 100% la nitidez)
+    vec3 warmGold = vec3(
+      dot(blended, vec3(0.393, 0.769, 0.189)),
+      dot(blended, vec3(0.349, 0.686, 0.168)),
+      dot(blended, vec3(0.272, 0.534, 0.131))
+    );
+    vec3 archival = mix(blended, warmGold, 0.22) * vec3(1.06, 0.99, 0.89);
+    blended = mix(blended, archival, era);
+
+    // Partículas doradas temporales sutiles en modo Antigravedad 1820
+    if (era > 0.2) {
+      vec2 grid = floor(uv * vec2(74.0, 36.0));
+      float rnd = hash21(grid);
+      if (rnd > 0.988) {
+        vec2 cellUv = fract(uv * vec2(74.0, 36.0)) - 0.5;
+        float glow = smoothstep(0.28, 0.0, length(cellUv));
+        blended += vec3(0.96, 0.78, 0.42) * glow * era * 0.45;
+      }
+    }
+
+    return blended;
+  }
+
+  void main() {
+    // Invertir horizontalmente por proyección interior BackSide
+    vec2 baseUv = vec2(1.0 - vUv.x, vUv.y);
+
+    // Ligero zoom cinematográfico durante crossfade entre salas
+    float zoom = 1.0 - (uRoomTransition * 0.05);
+    vec2 zoomedUv = (baseUv - 0.5) * zoom + 0.5;
+
+    vec3 currentCol = sampleSpace(uTexPresent, uTex1820, zoomedUv, uEraMix);
+
+    if (uRoomTransition > 0.001) {
+      vec3 nextCol = sampleSpace(uTexNextPresent, uTexNext1820, baseUv, uEraMix);
+      currentCol = mix(currentCol, nextCol, smoothstep(0.0, 1.0, uRoomTransition));
+    }
+
+    // Viñeta extremadamente sutil en bordes superior/inferior para lectura del HUD
+    float polarVignette = smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
+    currentCol *= mix(0.9, 1.0, polarVignette);
+
+    gl_FragColor = vec4(currentCol, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+function createPlaceholderTexture(): DataTexture {
+  const data = new Uint8Array([14, 14, 16, 255]);
+  const tex = new DataTexture(data, 1, 1);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createPanoramaGeometry(projection: PanoramaProjection): BufferGeometry {
+  if (projection.type === 'equirectangular') {
+    return new SphereGeometry(projection.radius, 64, 40);
+  }
+
+  const hfovRad = (projection.hfovDeg * Math.PI) / 180;
+  const arcLength = projection.radius * hfovRad;
+  const cylHeight = arcLength / projection.aspectRatio;
+
+  // Mayor densidad horizontal (96 segmentos) para curvas arquitectónicas suaves
+  const thetaStart = Math.PI - hfovRad * 0.5;
+  return new CylinderGeometry(
+    projection.radius,
+    projection.radius,
+    cylHeight,
+    96,
+    1,
+    true,
+    thetaStart,
+    hfovRad
+  );
+}
+
+export function createPanoramaShaderMaterial(): {
+  material: ShaderMaterial;
+  uniforms: PanoramaShaderUniforms;
+  disposePlaceholder: () => void;
+} {
+  const placeholder = createPlaceholderTexture();
+  const uniforms: PanoramaShaderUniforms = {
+    uTexPresent: { value: placeholder },
+    uTex1820: { value: placeholder },
+    uTexNextPresent: { value: placeholder },
+    uTexNext1820: { value: placeholder },
+    uTexelSize: { value: new Vector2(1 / 2048, 1 / 1024) },
+    uSharpness: { value: 0.32 },
+    uEraMix: { value: 0.0 },
+    uRoomTransition: { value: 0.0 },
+    uTime: { value: 0.0 },
+  };
+
+  const material = new ShaderMaterial({
+    uniforms,
+    vertexShader: VERTEX_SHADER,
+    fragmentShader: FRAGMENT_SHADER,
+    side: BackSide,
+    depthWrite: false,
+  });
+
+  return {
+    material,
+    uniforms,
+    disposePlaceholder: () => placeholder.dispose(),
+  };
+}

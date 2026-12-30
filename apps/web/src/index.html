@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0E0E10" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta
+      name="description"
+      content="Visor de Bolsillo — Recorrido patrimonial 360° de Casa del Moto Méndez con arquitectura Antigravedad (0% GPU en reposo) y Guía IA en streaming."
+    />
+    <title>Visor de Bolsillo · Casa del Moto Méndez (1820)</title>
+    <link rel="stylesheet" href="./styles/visor.css" />
+  </head>
+  <body>
+    <main class="visor-shell" id="visor-app">
+      <!-- Lienzo WebGL 360° 100% On-Demand -->
+      <canvas class="visor-canvas" id="visor-canvas" aria-label="Escena panorámica 360 grados"></canvas>
+
+      <!-- Proyección 3D -> DOM (oculta automáticamente en WebXR inmersivo) -->
+      <div class="hotspot-layer" id="hotspot-layer"></div>
+
+      <!-- Barra superior minimalista -->
+      <header class="topbar">
+        <button type="button" class="topbar-pill topbar-pill--mode glass-panel" id="mode-pill">
+          <span class="topbar-pill__icon" aria-hidden="true">🌀</span>
+          <span id="mode-pill-text">Modo Antigravedad · 1820</span>
+        </button>
+
+        <div class="topbar-actions">
+          <span class="fps-pill glass-panel" id="fps-pill" title="Motor on-demand: 0 FPS en reposo">
+            <span class="fps-pill__dot" aria-hidden="true"></span>
+            <span id="fps-text">0 FPS</span>
+          </span>
+          <button type="button" class="topbar-pill glass-panel" id="present-btn" aria-label="Iniciar Modo Presentación" title="Modo Presentación Interactivo">
+            <span class="topbar-pill__icon" aria-hidden="true">▶</span>
+            <span>Presentar</span>
+          </button>
+          <button type="button" class="topbar-pill glass-panel" id="hud-toggle-btn" aria-label="Ocultar o mostrar controles" title="Ocultar paneles (Modo Cine · tecla H)">
+            <span class="topbar-pill__icon" aria-hidden="true">👁</span>
+            <span id="hud-toggle-label">Ocultar</span>
+          </button>
+          <button type="button" class="topbar-pill glass-panel" id="gyro-btn" aria-label="Activar giroscopio móvil" title="Giroscopio móvil">
+            <span class="topbar-pill__icon" aria-hidden="true">🧭</span>
+          </button>
+          <button type="button" class="topbar-pill glass-panel" id="eco-btn" aria-label="Red Patrimonial de Tarija y QR" title="Red Patrimonial y QR">
+            <span class="topbar-pill__icon" aria-hidden="true">🗺</span>
+            <span>QR</span>
+          </button>
+          <button type="button" class="topbar-pill glass-panel" id="vr-btn" aria-label="Activar modo VR">
+            <span class="topbar-pill__icon" aria-hidden="true">🥽</span>
+            <span>VR</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Retícula central de foco de mirada -->
+      <div class="center-reticle" id="center-reticle" aria-hidden="true">
+        <div class="center-reticle__ring"></div>
+        <button type="button" class="gaze-card glass-panel" id="gaze-card" hidden>
+          <span class="gaze-card__title" id="gaze-card-title"></span>
+          <span class="gaze-card__sub" id="gaze-card-sub"></span>
+        </button>
+      </div>
+
+      <!-- Pila ergonómica inferior (zona de pulgar): TimeSlider + BottomDrawer -->
+      <section class="bottom-stack" id="bottom-stack"></section>
+
+      <!-- Mini-Dock compacto cuando el panel inferior está oculto (95% escena libre) -->
+      <div class="mini-dock glass-panel" id="mini-dock" hidden>
+        <button type="button" class="mini-dock__btn mini-dock__btn--accent" id="mini-open-guide">
+          ✦ Guía IA
+        </button>
+        <span class="mini-dock__sep" aria-hidden="true"></span>
+        <button type="button" class="mini-dock__btn" id="mini-toggle-era">
+          Hoy ⇄ 1820
+        </button>
+        <span class="mini-dock__sep" aria-hidden="true"></span>
+        <button type="button" class="mini-dock__btn" id="mini-open-spaces">
+          ⇆ Salas
+        </button>
+      </div>
+
+      <!-- Modal Ficha Editorial de Hotspot -->
+      <div class="overlay-modal" id="hotspot-modal" hidden role="dialog" aria-modal="true" aria-label="Ficha de punto de interés">
+        <div class="overlay-card glass-panel">
+          <div class="overlay-card__header">
+            <h2 class="overlay-card__title" id="hotspot-modal-title"></h2>
+            <button type="button" class="overlay-card__close" id="hotspot-close-btn" aria-label="Cerrar">✕</button>
+          </div>
+          <img class="hotspot-photo" id="hotspot-modal-img" alt="" hidden loading="lazy" />
+          <div class="hotspot-meta" id="hotspot-modal-meta"></div>
+          <p class="hotspot-desc" id="hotspot-modal-desc"></p>
+          <div class="hotspot-note" id="hotspot-modal-note" hidden></div>
+          <p class="hotspot-sources" id="hotspot-modal-sources"></p>
+          <button type="button" class="primary-action-btn" id="hotspot-ask-btn">
+            ✦ Preguntar a Mariana sobre esta pieza
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

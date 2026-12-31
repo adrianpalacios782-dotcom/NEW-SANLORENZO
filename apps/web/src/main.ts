@@ -76,6 +76,11 @@ class VisorDeBolsilloApp {
   private arModeActive = false;
   private arPortalImmersed = false;
   private arPortalSteps = 0;
+  private baseFittedFov = 68;
+  private walkDepthLevel = 0;
+  private walkForwardDist = 0;
+  private walkBobY = 0;
+  private arSensorCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Estado de cámara esférica controlada por arrastre + inercia acotada
   private yawRad = 0;
@@ -106,6 +111,11 @@ class VisorDeBolsilloApp {
   private readonly arStatusEl: HTMLElement;
   private readonly arNoteEl: HTMLElement;
   private readonly arOpacitySlider: HTMLInputElement;
+  private readonly arBadgeCam: HTMLElement;
+  private readonly arBadgeGyro: HTMLElement;
+  private readonly arBadgeStep: HTMLElement;
+  private readonly arMotionFill: HTMLElement;
+  private readonly arStepDots: HTMLElement[];
   private readonly gyroBtn: HTMLButtonElement;
   private readonly ecoBtn: HTMLButtonElement;
   private readonly vrBtn: HTMLButtonElement;
@@ -149,6 +159,11 @@ class VisorDeBolsilloApp {
     this.arStatusEl = this.requireEl('#ar-status');
     this.arNoteEl = this.requireEl('#ar-note');
     this.arOpacitySlider = this.requireEl<HTMLInputElement>('#ar-opacity-slider');
+    this.arBadgeCam = this.requireEl('#ar-badge-cam');
+    this.arBadgeGyro = this.requireEl('#ar-badge-gyro');
+    this.arBadgeStep = this.requireEl('#ar-badge-step');
+    this.arMotionFill = this.requireEl('#ar-motion-fill');
+    this.arStepDots = Array.from(this.requireEl('#ar-step-dots').querySelectorAll('.ar-step-dot'));
     this.gyroBtn = this.requireEl<HTMLButtonElement>('#gyro-btn');
     this.ecoBtn = this.requireEl<HTMLButtonElement>('#eco-btn');
     this.vrBtn = this.requireEl<HTMLButtonElement>('#vr-btn');
@@ -359,11 +374,16 @@ class VisorDeBolsilloApp {
     trackAnalyticsEvent({ type: 'space_visit', spaceId: this.activeSpace.id });
     this.setupPwa();
 
-    // 7. Controlador de giroscopio móvil + Cámara AR + Detector de pasos al caminar
-    this.gyroController = new GyroController(({ deltaYawRad, deltaPitchRad }) => {
-      this.yawRad += deltaYawRad;
-      this.pitchRad += deltaPitchRad;
-      this.renderLoop.markDirty('pointer');
+    // 7. Controlador de giroscopio 3D + Cámara AR + Detector de pasos al caminar
+    this.gyroController = new GyroController({
+      onDelta: ({ deltaYawRad, deltaPitchRad }) => {
+        this.yawRad += deltaYawRad;
+        this.pitchRad += deltaPitchRad;
+        this.renderLoop.markDirty('pointer');
+      },
+      onSensorActive: () => {
+        this.setSensorBadge(this.arBadgeGyro, '🧭 Giro OK', 'ok');
+      },
     });
     if (!GyroController.isSupported()) {
       this.gyroBtn.hidden = true;
@@ -372,6 +392,13 @@ class VisorDeBolsilloApp {
     this.cameraAr = new CameraArController(this.requireEl<HTMLVideoElement>('#visor-ar-video'));
     this.stepWalk = new StepWalkDetector({
       onStep: () => this.handleWalkStep(),
+      onMotionLevel: (level) => {
+        const clamped = Math.max(0.06, Math.min(1, level));
+        this.arMotionFill.style.transform = `scaleX(${clamped.toFixed(2)})`;
+      },
+      onSensorActive: () => {
+        this.setSensorBadge(this.arBadgeStep, '👣 Pasos OK', 'ok');
+      },
     });
 
     this.bindGlobalEvents();
@@ -609,6 +636,10 @@ class VisorDeBolsilloApp {
   private applyInitialCamera(space: Space): void {
     this.yawRad = MathUtils.degToRad(space.initialCamera.yawDeg);
     this.pitchRad = MathUtils.degToRad(space.initialCamera.pitchDeg);
+    this.walkDepthLevel = 0;
+    this.walkForwardDist = 0;
+    this.walkBobY = 0;
+    this.camera.position.set(0, 0, 0);
     this.syncResponsiveFov(space);
     this.applyCameraOrientation();
   }
@@ -620,7 +651,8 @@ class VisorDeBolsilloApp {
   private syncResponsiveFov(space: Space): void {
     const { projection, initialCamera } = space;
     if (projection.type === 'equirectangular') {
-      this.camera.fov = initialCamera.fovDeg;
+      this.baseFittedFov = initialCamera.fovDeg;
+      this.camera.fov = MathUtils.clamp(this.baseFittedFov - this.walkDepthLevel * 5.5, 30, 82);
       this.camera.updateProjectionMatrix();
       return;
     }
@@ -634,7 +666,8 @@ class VisorDeBolsilloApp {
     const maxVfovByWidthDeg = MathUtils.radToDeg(maxVfovByWidthRad);
 
     const fittedFov = Math.min(initialCamera.fovDeg, maxVfovByHeightDeg, maxVfovByWidthDeg);
-    this.camera.fov = MathUtils.clamp(fittedFov, 34, 82);
+    this.baseFittedFov = MathUtils.clamp(fittedFov, 36, 82);
+    this.camera.fov = MathUtils.clamp(this.baseFittedFov - this.walkDepthLevel * 5.5, 30, 82);
     this.camera.updateProjectionMatrix();
   }
 
@@ -655,8 +688,15 @@ class VisorDeBolsilloApp {
       this.pitchRad = MathUtils.clamp(this.pitchRad, -1.32, 1.32);
     }
 
+    // Posición física al caminar hacia adelante (genera paralaje 3D real frente a hotspots y muros)
+    this.camera.position.set(
+      -Math.sin(this.yawRad) * this.walkForwardDist,
+      this.walkBobY,
+      -Math.cos(this.yawRad) * this.walkForwardDist
+    );
     this.camera.rotation.y = this.yawRad;
     this.camera.rotation.x = this.pitchRad;
+    this.camera.updateMatrixWorld();
   }
 
   private updateTopModeLabel(): void {
@@ -831,6 +871,24 @@ class VisorDeBolsilloApp {
         }
       }
 
+      if (this.arModeActive) {
+        if (key === 'ArrowUp' || key.toLowerCase() === 'w') {
+          ev.preventDefault();
+          this.stepWalk.triggerManualStep();
+          return;
+        }
+        if (key === 'ArrowDown' || key.toLowerCase() === 's') {
+          ev.preventDefault();
+          this.handleWalkBackStep();
+          return;
+        }
+        if (key === 'Escape') {
+          ev.preventDefault();
+          this.exitArMode();
+          return;
+        }
+      }
+
       if (key.toLowerCase() === 'h' && !this.autoTour.isActive()) {
         this.setPanelsHidden(!this.panelsHidden);
       } else if (key.toLowerCase() === 't') {
@@ -856,7 +914,9 @@ class VisorDeBolsilloApp {
     this.arBtn.addEventListener('click', () => void this.toggleArMode());
     this.requireEl('#ar-exit-btn').addEventListener('click', () => this.exitArMode());
     this.requireEl('#ar-step-btn').addEventListener('click', () => this.stepWalk.triggerManualStep());
+    this.requireEl('#ar-back-btn').addEventListener('click', () => this.handleWalkBackStep());
     this.requireEl('#ar-portal-toggle').addEventListener('click', () => this.toggleArPortalImmersion());
+    this.requireEl('#ar-switch-cam').addEventListener('click', () => void this.switchArCamera());
     this.arOpacitySlider.addEventListener('input', () => {
       const val = Number(this.arOpacitySlider.value) / 100;
       this.shaderBundle.uniforms.uArOpacity.value = MathUtils.clamp(val, 0.2, 1);
@@ -907,58 +967,96 @@ class VisorDeBolsilloApp {
     this.arModeActive = true;
     this.arPortalImmersed = false;
     this.arPortalSteps = 0;
+    this.walkDepthLevel = 0;
+    this.walkForwardDist = 0;
+    this.walkBobY = 0;
     this.arBtn.classList.add('is-active');
     this.arHud.hidden = false;
     this.arNoteEl.hidden = true;
+    this.arMotionFill.style.transform = 'scaleX(0.06)';
+    this.updateArStepDots(0);
     this.setPanelsHidden(true);
     trackAnalyticsEvent({ type: 'ar_camera_start', spaceId: this.activeSpace.id });
 
-    // 1. Intenta WebXR immersive-ar 6DOF si el dispositivo Android ARCore lo soporta
-    const xr = navigator.xr;
-    if (xr && window.isSecureContext) {
-      try {
-        const arSupported = await xr.isSessionSupported('immersive-ar');
-        if (arSupported) {
-          const session = await xr.requestSession('immersive-ar', {
-            optionalFeatures: ['local-floor', 'dom-overlay'],
-            domOverlay: { root: this.requireEl('#visor-app') },
-          } as XRSessionInit);
+    this.setSensorBadge(this.arBadgeCam, '📷 Abriendo...', 'neutral');
+    this.setSensorBadge(this.arBadgeGyro, '🧭 Giro...', 'neutral');
+    this.setSensorBadge(this.arBadgeStep, '👣 Pasos...', 'neutral');
 
-          this.renderer.setClearColor(0x000000, 0);
-          this.shaderBundle.uniforms.uArOpacity.value = 0.92;
-          this.shaderBundle.uniforms.uPortalRadius.value = 0.42;
-          this.arStatusEl.textContent = '🌐 WebXR AR 6DOF activo · Camina hacia el portal';
-          this.renderLoop.setXRPresenting(true);
+    // Solicitamos cámara, giroscopio y acelerómetro EN PARALELO dentro del mismo clic
+    // (imprescindible en iOS Safari, donde esperar cualquier promesa previa invalida requestPermission).
+    this.renderer.setClearColor(0x000000, 0);
+    const gyroPromise = this.gyroController.enable();
+    const stepPromise = this.stepWalk.enable();
+    const camPromise = this.cameraAr.start('environment');
 
-          session.addEventListener('end', () => {
-            this.renderLoop.setXRPresenting(false);
-            this.exitArMode();
-          });
+    const [gyroOk, stepOk, camResult] = await Promise.all([gyroPromise, stepPromise, camPromise]);
+    if (!this.arModeActive) return;
 
-          await this.renderer.xr.setSession(session);
-          return;
-        }
-      } catch {
-        // Continúa limpiamente hacia el Modo Portal AR Universal (cámara + sensores)
+    if (camResult.ok) {
+      const label = camResult.facingMode === 'user' ? '📷 Frontal OK' : '📷 Cámara OK';
+      this.setSensorBadge(this.arBadgeCam, label, 'ok');
+    } else {
+      this.setSensorBadge(this.arBadgeCam, '📷 Sin cámara', 'warn');
+      if (camResult.message) {
+        this.arNoteEl.textContent = camResult.message;
+        this.arNoteEl.hidden = false;
       }
     }
 
-    // 2. Modo Portal AR Universal (iPhone iOS + Android + Laptop con cámara)
-    this.renderer.setClearColor(0x000000, 0);
-    const camResult = await this.cameraAr.start();
-    const gyroOk = await this.gyroController.enable();
-    if (gyroOk) this.gyroBtn.classList.add('is-active');
-    await this.stepWalk.enable();
-
-    if (!camResult.ok && camResult.message) {
-      this.arNoteEl.textContent = camResult.message;
-      this.arNoteEl.hidden = false;
+    if (gyroOk) {
+      this.gyroBtn.classList.add('is-active');
+      this.setSensorBadge(this.arBadgeGyro, '🧭 Giro listo', 'ok');
+    } else {
+      this.setSensorBadge(this.arBadgeGyro, '🧭 Arrastra 360°', 'warn');
     }
 
-    this.arOpacitySlider.value = '94';
-    this.shaderBundle.uniforms.uArOpacity.value = 0.94;
-    this.animatePortalRadius(0.36);
-    this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Da 3 pasos para cruzar (0/3)';
+    if (stepOk) {
+      this.setSensorBadge(this.arBadgeStep, '👣 Camina', 'ok');
+    } else {
+      this.setSensorBadge(this.arBadgeStep, '👣 Modo táctil', 'warn');
+    }
+
+    // Diagnóstico tras 2.2s: si el navegador (p. ej. PC) no entrega eventos de acelerómetro, avisamos
+    if (this.arSensorCheckTimer !== null) clearTimeout(this.arSensorCheckTimer);
+    this.arSensorCheckTimer = setTimeout(() => {
+      if (!this.arModeActive) return;
+      if (!this.stepWalk.hasReceivedEvent()) {
+        this.setSensorBadge(this.arBadgeStep, '👣 Táctil / ↑↓', 'warn');
+        if (this.arNoteEl.hidden) {
+          this.arNoteEl.textContent =
+            'Este equipo no envió datos de acelerómetro. Camina tocando «👣 Avanzar» o con teclas ↑ / ↓.';
+          this.arNoteEl.hidden = false;
+        }
+      }
+      if (!this.gyroController.hasReceivedData()) {
+        this.setSensorBadge(this.arBadgeGyro, '🧭 Arrastra 360°', 'warn');
+      }
+    }, 2200);
+
+    this.arOpacitySlider.value = '82';
+    this.shaderBundle.uniforms.uArOpacity.value = 0.82;
+    this.animatePortalRadius(0.42);
+    this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Camina 3 pasos hacia adelante (0/3)';
+  }
+
+  private async switchArCamera(): Promise<void> {
+    if (!this.arModeActive) return;
+    this.setSensorBadge(this.arBadgeCam, '📷 Cambiando...', 'neutral');
+    const result = this.cameraAr.isActive()
+      ? await this.cameraAr.switchCamera()
+      : await this.cameraAr.start('environment');
+
+    if (result.ok) {
+      const label = result.facingMode === 'user' ? '📷 Frontal OK' : '📷 Cámara OK';
+      this.setSensorBadge(this.arBadgeCam, label, 'ok');
+      this.arNoteEl.hidden = true;
+    } else {
+      this.setSensorBadge(this.arBadgeCam, '📷 Sin cámara', 'warn');
+      if (result.message) {
+        this.arNoteEl.textContent = result.message;
+        this.arNoteEl.hidden = false;
+      }
+    }
   }
 
   private exitArMode(): void {
@@ -966,6 +1064,14 @@ class VisorDeBolsilloApp {
     this.arModeActive = false;
     this.arPortalImmersed = false;
     this.arPortalSteps = 0;
+    this.walkDepthLevel = 0;
+    this.walkForwardDist = 0;
+    this.walkBobY = 0;
+
+    if (this.arSensorCheckTimer !== null) {
+      clearTimeout(this.arSensorCheckTimer);
+      this.arSensorCheckTimer = null;
+    }
 
     if (this.renderer.xr.isPresenting) {
       void this.renderer.xr.getSession()?.end();
@@ -980,6 +1086,8 @@ class VisorDeBolsilloApp {
     this.arHud.hidden = true;
     this.arNoteEl.hidden = true;
 
+    this.camera.position.set(0, 0, 0);
+    this.syncResponsiveFov(this.activeSpace);
     this.renderer.setClearColor(0x0e0e10, 1);
     this.shaderBundle.uniforms.uArOpacity.value = 1.0;
     this.shaderBundle.uniforms.uPortalRadius.value = 2.0;
@@ -989,74 +1097,191 @@ class VisorDeBolsilloApp {
   private toggleArPortalImmersion(): void {
     if (!this.arModeActive) return;
     this.arPortalImmersed = !this.arPortalImmersed;
+    this.arPortalSteps = 0;
+    this.walkDepthLevel = 0;
+    this.animateWalkCamera(0, this.baseFittedFov, false);
+    this.updateArStepDots(0);
+
     if (this.arPortalImmersed) {
-      this.arPortalSteps = 3;
-      this.animatePortalRadius(1.75);
-      this.arStatusEl.textContent = `✦ Dentro de ${this.activeSpace.name} · Gira 360° o camina a la siguiente sala`;
+      this.animatePortalRadius(1.85);
+      this.arStatusEl.textContent = `✦ Dentro de ${this.activeSpace.name} · Gira y camina para recorrer la casa`;
     } else {
-      this.arPortalSteps = 0;
-      this.animatePortalRadius(0.36);
-      this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Da 3 pasos para cruzar (0/3)';
+      this.animatePortalRadius(0.42);
+      this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Camina 3 pasos hacia adelante (0/3)';
     }
   }
 
   /**
    * Cada paso real (acelerómetro o botón táctil):
-   * - Antes de cruzar: expande el portal dorado (0.36 -> 0.56 -> 0.85 -> inmersión total).
-   * - Ya inmerso: produce un impulso suave hacia adelante y al 3.er paso cruza
-   *   automáticamente a la siguiente sala adyacente del recorrido.
+   * - Antes de cruzar: expande el portal dorado y acerca la cámara hacia la puerta.
+   * - Ya inmerso: avanza físicamente la posición 3D de la cámara dentro de la sala
+   *   (con paralaje real frente a los hotspots + balanceo natural de pisada) y al 3.er paso
+   *   cruza el umbral hacia el siguiente ambiente (o el portal hacia donde estés mirando).
    */
   private handleWalkStep(): void {
     if (!this.arModeActive) return;
-
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      try {
-        navigator.vibrate(14);
-      } catch {
-        // Ignora si el navegador restringe vibración
-      }
-    }
-
-    // Pequeño pulso de zoom de cámara simulando zancada natural
-    const baseFov = this.camera.fov;
-    this.renderLoop.startTransition('step-pulse', 240, (t) => {
-      const pulse = Math.sin(t * Math.PI);
-      this.camera.fov = MathUtils.clamp(baseFov - pulse * 2.2, 34, 82);
-      this.camera.updateProjectionMatrix();
-    });
+    this.vibrateStep(16);
 
     this.arPortalSteps += 1;
 
     if (!this.arPortalImmersed) {
+      this.updateArStepDots(Math.min(3, this.arPortalSteps));
       if (this.arPortalSteps === 1) {
-        this.animatePortalRadius(0.54);
-        this.arStatusEl.textContent = '🚪 Acercándote al portal... (1/3 pasos)';
+        this.walkDepthLevel = 1;
+        this.animatePortalRadius(0.64);
+        this.animateWalkCamera(1.4, this.baseFittedFov - 4, true);
+        this.arStatusEl.textContent = '🚪 Acercándote al portal de 1820... (1/3 pasos)';
       } else if (this.arPortalSteps === 2) {
-        this.animatePortalRadius(0.84);
+        this.walkDepthLevel = 2;
+        this.animatePortalRadius(0.96);
+        this.animateWalkCamera(2.8, this.baseFittedFov - 8, true);
         this.arStatusEl.textContent = '🚪 ¡Un paso más para entrar a San Lorenzo! (2/3)';
       } else {
         this.arPortalImmersed = true;
         this.arPortalSteps = 0;
-        this.animatePortalRadius(1.75);
-        this.arStatusEl.textContent = `✦ ¡Entraste a ${this.activeSpace.name}! Gira 360° o camina para avanzar`;
+        this.walkDepthLevel = 0;
+        this.animatePortalRadius(1.85);
+        this.animateWalkCamera(0, this.baseFittedFov, true);
+        this.updateArStepDots(0);
+        this.arStatusEl.textContent = `✦ ¡Entraste a ${this.activeSpace.name}! Gira y camina para avanzar`;
       }
       return;
     }
 
-    // Ya inmerso: cada 3 pasos avanza automáticamente al siguiente ambiente conectado
-    if (this.arPortalSteps >= 3) {
+    // Ya dentro de la sala: cada paso acerca físicamente la cámara hacia el fondo/puerta
+    if (this.arPortalSteps === 1) {
+      this.walkDepthLevel = 1;
+      this.updateArStepDots(1);
+      this.animateWalkCamera(1.8, this.baseFittedFov - 5.5, true);
+      this.arStatusEl.textContent = `👣 Avanzando por ${this.activeSpace.name} (1/3 pasos)`;
+    } else if (this.arPortalSteps === 2) {
+      this.walkDepthLevel = 2;
+      this.updateArStepDots(2);
+      this.animateWalkCamera(3.5, this.baseFittedFov - 11, true);
+      const nextSpace = getSpaceById(this.tour, this.resolveNextWalkSpaceId());
+      this.arStatusEl.textContent = `👣 Un paso más para pasar a ${nextSpace?.name ?? 'la siguiente sala'} (2/3)`;
+    } else {
       this.arPortalSteps = 0;
-      const nextPortal = this.activeSpace.portals[0];
-      if (nextPortal) {
-        this.arStatusEl.textContent = `👣 Avanzando hacia ${nextPortal.label}...`;
-        void this.navigateToSpace(nextPortal.targetSpaceId).then(() => {
+      this.updateArStepDots(3);
+      const targetId = this.resolveNextWalkSpaceId();
+      const targetSpace = getSpaceById(this.tour, targetId);
+      this.arStatusEl.textContent = `👣 Entrando a ${targetSpace?.name ?? 'la siguiente sala'}...`;
+      this.animateWalkCamera(4.8, this.baseFittedFov - 14, true);
+
+      void this.navigateToSpace(targetId).then(() => {
+        if (this.arModeActive) {
+          this.updateArStepDots(0);
+          this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira y sigue caminando`;
+        }
+      });
+    }
+  }
+
+  private handleWalkBackStep(): void {
+    if (!this.arModeActive) return;
+    this.vibrateStep(10);
+
+    if (!this.arPortalImmersed) {
+      this.arPortalSteps = Math.max(0, this.arPortalSteps - 1);
+      this.walkDepthLevel = this.arPortalSteps;
+      this.updateArStepDots(this.arPortalSteps);
+      const targetRadius = this.arPortalSteps === 0 ? 0.42 : 0.64;
+      this.animatePortalRadius(targetRadius);
+      this.animateWalkCamera(this.arPortalSteps * 1.4, this.baseFittedFov - this.arPortalSteps * 4, true);
+      this.arStatusEl.textContent = `🚪 Portal 1820 · (${this.arPortalSteps}/3 pasos)`;
+      return;
+    }
+
+    if (this.arPortalSteps > 0) {
+      this.arPortalSteps -= 1;
+      this.walkDepthLevel = this.arPortalSteps;
+      this.updateArStepDots(this.arPortalSteps);
+      const targetDist = this.arPortalSteps === 0 ? 0 : 1.8;
+      this.animateWalkCamera(targetDist, this.baseFittedFov - this.arPortalSteps * 5.5, true);
+      this.arStatusEl.textContent = `↩ Retrocediste en ${this.activeSpace.name} (${this.arPortalSteps}/3 pasos)`;
+    } else {
+      // Desde la entrada de la sala retrocede a la sala anterior del circuito
+      const idx = this.tour.spaces.findIndex((s) => s.id === this.activeSpace.id);
+      const prevIdx = (idx - 1 + this.tour.spaces.length) % this.tour.spaces.length;
+      const prevSpace = this.tour.spaces[prevIdx];
+      if (prevSpace && prevSpace.id !== this.activeSpace.id) {
+        this.arStatusEl.textContent = `↩ Volviendo a ${prevSpace.name}...`;
+        void this.navigateToSpace(prevSpace.id).then(() => {
           if (this.arModeActive) {
-            this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira 360° o sigue caminando`;
+            this.updateArStepDots(0);
+            this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira y camina`;
           }
         });
       }
-    } else {
-      this.arStatusEl.textContent = `👣 Caminando en ${this.activeSpace.name} (${this.arPortalSteps}/3 pasos para avanzar)`;
+    }
+  }
+
+  /**
+   * Elige la siguiente sala al caminar:
+   * 1. Si miras hacia un portal concreto de la sala (±30°), cruzas exactamente esa puerta.
+   * 2. Si no, recorre el circuito completo de las 6 salas de la casona sin bucles.
+   */
+  private resolveNextWalkSpaceId(): string {
+    const lookX = -Math.sin(this.yawRad);
+    const lookZ = -Math.cos(this.yawRad);
+
+    let bestPortalTarget: string | null = null;
+    let bestDot = Math.cos(MathUtils.degToRad(30));
+
+    for (const portal of this.activeSpace.portals) {
+      const len = Math.hypot(portal.position.x, portal.position.z);
+      if (len < 0.001) continue;
+      const dot = (portal.position.x / len) * lookX + (portal.position.z / len) * lookZ;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestPortalTarget = portal.targetSpaceId;
+      }
+    }
+
+    if (bestPortalTarget) return bestPortalTarget;
+
+    const idx = this.tour.spaces.findIndex((s) => s.id === this.activeSpace.id);
+    const nextIdx = (idx + 1) % this.tour.spaces.length;
+    return this.tour.spaces[nextIdx]?.id ?? this.activeSpace.id;
+  }
+
+  private animateWalkCamera(targetDist: number, targetFov: number, withStrideBob: boolean): void {
+    const startDist = this.walkForwardDist;
+    const startFov = this.camera.fov;
+    const clampedTargetFov = MathUtils.clamp(targetFov, 30, 82);
+
+    this.renderLoop.startTransition('ar-walk-stride', 340, (t) => {
+      const eased = 1 - Math.pow(1 - t, 3);
+      this.walkForwardDist = startDist + (targetDist - startDist) * eased;
+      this.walkBobY = withStrideBob ? Math.sin(t * Math.PI) * -0.26 : 0;
+      this.camera.fov = startFov + (clampedTargetFov - startFov) * eased;
+      this.camera.updateProjectionMatrix();
+    });
+  }
+
+  private updateArStepDots(filledCount: number): void {
+    for (let i = 0; i < this.arStepDots.length; i++) {
+      this.arStepDots[i]?.classList.toggle('is-filled', i < filledCount);
+    }
+  }
+
+  private setSensorBadge(
+    el: HTMLElement,
+    text: string,
+    tone: 'neutral' | 'ok' | 'warn'
+  ): void {
+    el.textContent = text;
+    el.classList.toggle('is-ok', tone === 'ok');
+    el.classList.toggle('is-warn', tone === 'warn');
+  }
+
+  private vibrateStep(ms: number): void {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(ms);
+      } catch {
+        // Ignora si el navegador restringe vibración
+      }
     }
   }
 

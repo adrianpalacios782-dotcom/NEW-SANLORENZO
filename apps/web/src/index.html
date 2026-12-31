@@ -83,17 +83,39 @@
           <strong class="ar-hud__status" id="ar-status">🚪 Portal AR · Camina hacia adelante (0/3 pasos)</strong>
           <button type="button" class="mini-pill-btn" id="ar-exit-btn">✕ Salir AR</button>
         </div>
+
+        <div class="ar-hud__sensors">
+          <span class="ar-sensor-badge" id="ar-badge-cam">📷 Cámara...</span>
+          <span class="ar-sensor-badge" id="ar-badge-gyro">🧭 Giro...</span>
+          <span class="ar-sensor-badge" id="ar-badge-step">👣 Pasos...</span>
+          <div class="ar-motion-meter" title="Impulso de caminata detectado en vivo">
+            <div class="ar-motion-meter__fill" id="ar-motion-fill"></div>
+          </div>
+          <div class="ar-step-dots" id="ar-step-dots" aria-label="Progreso de pasos en esta sala">
+            <span class="ar-step-dot"></span>
+            <span class="ar-step-dot"></span>
+            <span class="ar-step-dot"></span>
+          </div>
+        </div>
+
         <p class="ar-hud__note" id="ar-note" hidden></p>
+
         <div class="ar-hud__controls">
           <button type="button" class="pres-ctrl-btn pres-ctrl-btn--primary" id="ar-step-btn">
-            👣 Dar paso
+            👣 Avanzar
+          </button>
+          <button type="button" class="pres-ctrl-btn" id="ar-back-btn" title="Retroceder un paso">
+            ↩ Atrás
           </button>
           <button type="button" class="pres-ctrl-btn" id="ar-portal-toggle">
             🚪 Portal / Entrar
           </button>
+          <button type="button" class="pres-ctrl-btn" id="ar-switch-cam" title="Cambiar cámara trasera / frontal">
+            🔄 Cam
+          </button>
           <label class="ar-blend-control">
             <span>Cámara</span>
-            <input type="range" id="ar-opacity-slider" min="20" max="100" value="94" aria-label="Mezcla Cámara Real y 360" />
+            <input type="range" id="ar-opacity-slider" min="20" max="100" value="82" aria-label="Mezcla Cámara Real y 360" />
             <span>360°</span>
           </label>
         </div>

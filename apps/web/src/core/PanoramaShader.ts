@@ -165,6 +165,8 @@ const FRAGMENT_SHADER = /* glsl */ `
 
     gl_FragColor = vec4(currentCol, alpha);
     #include <colorspace_fragment>
+    // Premultiplicación explícita para mezcla limpia WebGL alpha sobre el video de cámara real
+    gl_FragColor.rgb *= gl_FragColor.a;
   }
 `;
 

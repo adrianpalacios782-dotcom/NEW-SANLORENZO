@@ -232,7 +232,7 @@ export const TourMetadataSchema = z.object({
   eraYear: z.number().int().min(1500).max(2100).default(1820),
   guideName: z.string().min(2).max(48),
   guideRole: z.string().min(2).max(64),
-  avatarModelUrl: z.string().regex(GLB_PATH_RE),
+  avatarModelUrl: z.string().regex(GLB_PATH_RE).optional(),
   coverImageUrl: z.string().regex(WEBP_PATH_RE).optional(),
   defaultSpaceId: SpaceIdSchema,
   status: ValidationStatusSchema,

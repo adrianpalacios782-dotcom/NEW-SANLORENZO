@@ -29,6 +29,7 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
     cssCodeSplit: true,
+    chunkSizeWarningLimit: 600,
     rollupOptions: {
       output: {
         // Mantiene el chunk inicial ultra-ligero separando Three.js y Meshopt/GLTF

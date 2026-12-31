@@ -155,7 +155,7 @@ export function createApp(deps: AppDependencies = {}): ServerAppBundle {
     for (const [name, entries] of Object.entries(ifaces)) {
       if (!entries) continue;
       for (const info of entries) {
-        if (info.family !== 'IPv4' || info.internal) continue;
+        if (info.family !== 'IPv4' || info.internal || info.address.startsWith('169.254.')) continue;
         const lower = name.toLowerCase();
         // Prioriza Wi-Fi / Ethernet reales sobre adaptadores virtuales (vEthernet, WSL, Docker)
         let score = 10;
@@ -169,11 +169,14 @@ export function createApp(deps: AppDependencies = {}): ServerAppBundle {
 
     candidates.sort((a, b) => b.score - a.score);
     const lanIps = candidates.map((c) => c.address);
+    const vercelProdUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : null;
 
     res.json({
       lanIp: lanIps[0] ?? null,
       lanIps,
-      publicUrl: process.env.PUBLIC_APP_URL ?? null,
+      publicUrl: process.env.PUBLIC_APP_URL ?? vercelProdUrl,
     });
   });
 

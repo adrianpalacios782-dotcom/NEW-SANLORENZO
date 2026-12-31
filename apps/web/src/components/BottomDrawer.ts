@@ -1,16 +1,10 @@
 import {
   AmbientLight,
-  BufferAttribute,
-  CylinderGeometry,
   DirectionalLight,
-  Group,
   Mesh,
-  MeshStandardMaterial,
   PerspectiveCamera,
   Scene,
-  SphereGeometry,
   SRGBColorSpace,
-  TorusGeometry,
   WebGLRenderer,
   type Object3D,
 } from 'three';
@@ -67,7 +61,7 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
  */
 class IsolatedAvatarViewport {
   private readonly host: HTMLElement;
-  private readonly modelUrl: string;
+  private readonly modelUrl: string | undefined;
   private canvas: HTMLCanvasElement | null = null;
   private renderer: WebGLRenderer | null = null;
   private scene: Scene | null = null;
@@ -76,18 +70,27 @@ class IsolatedAvatarViewport {
   private morphMeshes: Mesh[] = [];
   private rafId: number | null = null;
   private active = false;
+  private probeFailed = false;
   private targetViseme: VisemeCode = 'sil';
   private targetIntensity = 0;
   private currentOpen = 0;
 
-  constructor(host: HTMLElement, modelUrl: string) {
+  constructor(host: HTMLElement, modelUrl?: string) {
     this.host = host;
     this.modelUrl = modelUrl;
   }
 
   public async mount(): Promise<void> {
-    if (this.active) return;
+    if (this.active || !this.modelUrl || this.probeFailed) return;
     this.active = true;
+
+    // Verificamos existencia del GLB antes de reservar un contexto WebGL adicional
+    const available = await this.probeModelAvailability(this.modelUrl);
+    if (!available || !this.active) {
+      this.probeFailed = !available;
+      this.active = false;
+      return;
+    }
 
     const canvas = document.createElement('canvas');
     canvas.className = 'avatar-frame__canvas';
@@ -122,21 +125,16 @@ class IsolatedAvatarViewport {
       this.scene = scene;
       this.camera = camera;
 
-      const loaded = await this.tryLoadMeshoptAvatar();
-      if (!this.active) {
-        this.unmount();
-        return;
-      }
-
-      // Si todavía no se ha subido `mariana-guide.glb`, desmontamos el contexto WebGL
-      // para mostrar el retrato editorial real de Mariana con 0% GPU y onda sonora CSS/SVG.
-      if (!loaded) {
+      const loaded = await this.tryLoadMeshoptAvatar(this.modelUrl);
+      if (!this.active || !loaded) {
+        this.probeFailed = !loaded;
         this.unmount();
         return;
       }
 
       this.renderSingleFrame();
     } catch {
+      this.probeFailed = true;
       this.unmount();
     }
   }
@@ -184,14 +182,20 @@ class IsolatedAvatarViewport {
     this.currentOpen = 0;
   }
 
-  private async tryLoadMeshoptAvatar(): Promise<boolean> {
-    if (!this.scene) return false;
+  private async probeModelAvailability(modelUrl: string): Promise<boolean> {
     try {
-      const head = await fetch(this.modelUrl, { method: 'HEAD' });
+      const head = await fetch(modelUrl, { method: 'HEAD' });
       if (!head.ok) return false;
       const contentType = head.headers.get('content-type') ?? '';
-      if (contentType.includes('text/html')) return false;
+      return !contentType.includes('text/html');
+    } catch {
+      return false;
+    }
+  }
 
+  private async tryLoadMeshoptAvatar(modelUrl: string): Promise<boolean> {
+    if (!this.scene) return false;
+    try {
       const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
         import('three/examples/jsm/loaders/GLTFLoader.js'),
         import('three/examples/jsm/libs/meshopt_decoder.module.js'),
@@ -200,7 +204,7 @@ class IsolatedAvatarViewport {
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
 
-      const gltf = await loader.loadAsync(this.modelUrl);
+      const gltf = await loader.loadAsync(modelUrl);
       if (!this.active || !this.scene) return false;
 
       this.avatarRoot = gltf.scene;
@@ -217,60 +221,6 @@ class IsolatedAvatarViewport {
     } catch {
       return false;
     }
-  }
-
-  private buildProceduralMorphBust(scene: Scene): void {
-    const group = new Group();
-
-    const headGeom = new SphereGeometry(0.46, 20, 16);
-    const posAttr = headGeom.attributes.position;
-    if (posAttr) {
-      const mouthOpenPositions = new Float32Array(posAttr.array.length);
-      for (let i = 0; i < posAttr.count; i++) {
-        const x = posAttr.getX(i);
-        const y = posAttr.getY(i);
-        const z = posAttr.getZ(i);
-        const jawMask = y < -0.05 && z > 0.15 ? 1 : 0;
-        mouthOpenPositions[i * 3] = x;
-        mouthOpenPositions[i * 3 + 1] = y - jawMask * 0.12;
-        mouthOpenPositions[i * 3 + 2] = z + jawMask * 0.04;
-      }
-      headGeom.morphAttributes.position = [new BufferAttribute(mouthOpenPositions, 3)];
-    }
-
-    const headMat = new MeshStandardMaterial({
-      color: 0xd9b38c,
-      roughness: 0.45,
-      metalness: 0.15,
-    });
-    const headMesh = new Mesh(headGeom, headMat);
-    headMesh.morphTargetDictionary = { mouthOpen: 0 };
-    headMesh.morphTargetInfluences = [0];
-    headMesh.position.set(0, 0.22, 0);
-
-    const haloGeom = new TorusGeometry(0.68, 0.028, 12, 48);
-    const haloMat = new MeshStandardMaterial({
-      color: 0xc89b54,
-      emissive: 0x5c3c10,
-      metalness: 0.85,
-      roughness: 0.22,
-    });
-    const haloMesh = new Mesh(haloGeom, haloMat);
-    haloMesh.position.set(0, 0.16, 0);
-    haloMesh.rotation.x = 0.22;
-
-    const torsoGeom = new CylinderGeometry(0.32, 0.56, 0.65, 18);
-    const torsoMat = new MeshStandardMaterial({
-      color: 0x3b2d22,
-      roughness: 0.72,
-    });
-    const torso = new Mesh(torsoGeom, torsoMat);
-    torso.position.set(0, -0.42, 0);
-
-    group.add(headMesh, haloMesh, torso);
-    scene.add(group);
-    this.avatarRoot = group;
-    this.morphMeshes = [headMesh];
   }
 
   private readonly tickLipSync = (): void => {
@@ -377,7 +327,7 @@ export class BottomDrawer {
       initialPeriod: TimePeriod;
       spaceCount: number;
       guideName: string;
-      avatarModelUrl: string;
+      avatarModelUrl?: string;
       callbacks: BottomDrawerCallbacks;
     }
   ) {

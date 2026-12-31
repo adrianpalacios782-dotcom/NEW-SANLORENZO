@@ -62,7 +62,6 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
     eraYear: 1820,
     guideName: 'Mariana',
     guideRole: 'Guía IA Patrimonial',
-    avatarModelUrl: '/assets/models/mariana-guide.glb',
     coverImageUrl: '/assets/images/intro-fachada.webp',
     defaultSpaceId: 'fachada-principal',
     status: 'validated',

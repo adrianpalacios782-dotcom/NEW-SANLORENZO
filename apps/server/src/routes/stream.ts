@@ -108,7 +108,9 @@ export function createStreamRouter(deps: StreamRouterDeps): Router {
         abortController.abort(new Error('CLIENT_DISCONNECTED'));
       }
     };
-    req.on('close', onClose);
+    // En Node 18+/Vercel, `req.close` puede dispararse al terminar el body POST;
+    // usamos `req.aborted` + `res.close` para detectar desconexión real del cliente.
+    req.on('aborted', onClose);
     res.on('close', onClose);
 
     const requestId = randomUUID();
@@ -227,7 +229,7 @@ export function createStreamRouter(deps: StreamRouterDeps): Router {
         });
       }
     } finally {
-      req.off('close', onClose);
+      req.off('aborted', onClose);
       res.off('close', onClose);
       if (!res.writableEnded) {
         res.end();

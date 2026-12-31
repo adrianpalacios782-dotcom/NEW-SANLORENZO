@@ -56,23 +56,42 @@ export function createApp(deps: AppDependencies = {}): ServerAppBundle {
     .filter(Boolean);
 
   app.use(
-    cors({
-      origin: (origin, callback) => {
-        // Permite peticiones sin Origin, orígenes whitelisted y LAN privada en desarrollo
-        const isPrivateLan =
-          config.NODE_ENV !== 'production' &&
-          origin !== undefined &&
-          /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(
-            origin
-          );
-        if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin) || isPrivateLan) {
-          callback(null, true);
-          return;
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      // Mismo origen (frontend y API servidos desde el mismo dominio, p. ej. Vercel)
+      const forwardedHost = req.headers['x-forwarded-host'];
+      const requestHost =
+        (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) ?? req.headers.host;
+      let isSameOrigin = false;
+      if (origin !== undefined && requestHost !== undefined) {
+        try {
+          isSameOrigin = new URL(origin).host === requestHost;
+        } catch {
+          isSameOrigin = false;
         }
+      }
+      // Permite peticiones sin Origin, mismo origen, whitelisted y LAN privada en desarrollo
+      const isPrivateLan =
+        config.NODE_ENV !== 'production' &&
+        origin !== undefined &&
+        /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(
+          origin
+        );
+      const allowed =
+        !origin ||
+        isSameOrigin ||
+        allowedOrigins.includes('*') ||
+        allowedOrigins.includes(origin) ||
+        isPrivateLan;
+      if (!allowed) {
         callback(new Error('CORS_ORIGIN_DENIED'));
-      },
-      methods: ['GET', 'POST', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+        return;
+      }
+      callback(null, {
+        origin: true,
+        methods: ['GET', 'POST', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization'],
+      });
     })
   );
 

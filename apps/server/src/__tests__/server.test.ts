@@ -30,6 +30,16 @@ describe('@visor/server — REST Tours & SSE Guide Stream', () => {
     expect(data.provider).toBeTruthy();
   });
 
+  it('acepta peticiones del mismo origen (frontend + API en un dominio, p. ej. Vercel)', async () => {
+    const host = new URL(baseUrl).host;
+    const res = await fetch(`${baseUrl}/api/analytics/event`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: `https://${host}` },
+      body: JSON.stringify({ type: 'space_visit', sessionId: 'same-origin-01', spaceId: 'fachada-principal' }),
+    });
+    expect(res.status).toBe(202);
+  });
+
   it('filtra hotspots de 1820 validados con Zod', async () => {
     const res = await fetch(
       `${baseUrl}/api/tours/casa-moto-mendez/spaces/patio-principal/hotspots?period=1820`

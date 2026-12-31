@@ -19,6 +19,9 @@
   </head>
   <body>
     <main class="visor-shell" id="visor-app">
+      <!-- Video en vivo de cámara trasera (solo activo en Modo Portal AR) -->
+      <video class="visor-ar-video" id="visor-ar-video" autoplay playsinline muted hidden></video>
+
       <!-- Lienzo WebGL 360° 100% On-Demand -->
       <canvas class="visor-canvas" id="visor-canvas" aria-label="Escena panorámica 360 grados"></canvas>
 
@@ -45,6 +48,10 @@
             <span class="topbar-pill__icon" aria-hidden="true">👁</span>
             <span id="hud-toggle-label">Ocultar</span>
           </button>
+          <button type="button" class="topbar-pill glass-panel" id="ar-btn" aria-label="Activar Modo Cámara AR y Caminata" title="Portal AR con Cámara y Pasos">
+            <span class="topbar-pill__icon" aria-hidden="true">📷</span>
+            <span>AR</span>
+          </button>
           <button type="button" class="topbar-pill glass-panel" id="gyro-btn" aria-label="Activar giroscopio móvil" title="Giroscopio móvil">
             <span class="topbar-pill__icon" aria-hidden="true">🧭</span>
           </button>
@@ -67,6 +74,28 @@
           <span class="gaze-card__sub" id="gaze-card-sub"></span>
         </button>
       </div>
+
+      <!-- HUD Flotante del Modo Portal AR + Caminata por Sensores -->
+      <section class="ar-hud glass-panel" id="ar-hud" hidden aria-label="Controles de Realidad Aumentada">
+        <div class="ar-hud__top">
+          <strong class="ar-hud__status" id="ar-status">🚪 Portal AR · Camina hacia adelante (0/3 pasos)</strong>
+          <button type="button" class="mini-pill-btn" id="ar-exit-btn">✕ Salir AR</button>
+        </div>
+        <p class="ar-hud__note" id="ar-note" hidden></p>
+        <div class="ar-hud__controls">
+          <button type="button" class="pres-ctrl-btn pres-ctrl-btn--primary" id="ar-step-btn">
+            👣 Dar paso
+          </button>
+          <button type="button" class="pres-ctrl-btn" id="ar-portal-toggle">
+            🚪 Portal / Entrar
+          </button>
+          <label class="ar-blend-control">
+            <span>Cámara</span>
+            <input type="range" id="ar-opacity-slider" min="20" max="100" value="94" aria-label="Mezcla Cámara Real y 360" />
+            <span>360°</span>
+          </label>
+        </div>
+      </section>
 
       <!-- Pila ergonómica inferior (zona de pulgar): TimeSlider + BottomDrawer -->
       <section class="bottom-stack" id="bottom-stack"></section>

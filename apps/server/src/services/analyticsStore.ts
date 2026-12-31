@@ -10,6 +10,7 @@ export const AnalyticsEventTypeSchema = z.enum([
   'auto_tour_start',
   'quiz_completed',
   'cinematic_1817_play',
+  'ar_camera_start',
 ]);
 export type AnalyticsEventType = z.infer<typeof AnalyticsEventTypeSchema>;
 

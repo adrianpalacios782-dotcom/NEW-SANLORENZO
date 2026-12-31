@@ -27,12 +27,14 @@ import {
   AutoTourController,
   type PresentationSnapshot,
 } from './core/AutoTourController.js';
+import { CameraArController } from './core/CameraArController.js';
 import { GyroController } from './core/GyroController.js';
 import {
   createPanoramaGeometry,
   createPanoramaShaderMaterial,
 } from './core/PanoramaShader.js';
 import { RenderLoop } from './core/RenderLoop.js';
+import { StepWalkDetector } from './core/StepWalkDetector.js';
 import { TextureCache } from './core/TextureCache.js';
 
 /**
@@ -65,10 +67,15 @@ class VisorDeBolsilloApp {
   private readonly demoShowcaseModal: DemoShowcaseModal;
   private readonly introCover: IntroCover;
   private readonly gyroController: GyroController;
+  private readonly cameraAr: CameraArController;
+  private readonly stepWalk: StepWalkDetector;
   private readonly autoTour: AutoTourController;
   private readonly presentationHud: PresentationHud;
   private readonly cinematicPlayer: Cinematic1817Player;
   private deferredInstallPrompt: { prompt: () => Promise<void> } | null = null;
+  private arModeActive = false;
+  private arPortalImmersed = false;
+  private arPortalSteps = 0;
 
   // Estado de cámara esférica controlada por arrastre + inercia acotada
   private yawRad = 0;
@@ -94,6 +101,11 @@ class VisorDeBolsilloApp {
   private readonly miniDock: HTMLElement;
   private readonly miniToggleEraBtn: HTMLButtonElement;
   private readonly presentBtn: HTMLButtonElement;
+  private readonly arBtn: HTMLButtonElement;
+  private readonly arHud: HTMLElement;
+  private readonly arStatusEl: HTMLElement;
+  private readonly arNoteEl: HTMLElement;
+  private readonly arOpacitySlider: HTMLInputElement;
   private readonly gyroBtn: HTMLButtonElement;
   private readonly ecoBtn: HTMLButtonElement;
   private readonly vrBtn: HTMLButtonElement;
@@ -132,6 +144,11 @@ class VisorDeBolsilloApp {
     this.miniDock = this.requireEl('#mini-dock');
     this.miniToggleEraBtn = this.requireEl<HTMLButtonElement>('#mini-toggle-era');
     this.presentBtn = this.requireEl<HTMLButtonElement>('#present-btn');
+    this.arBtn = this.requireEl<HTMLButtonElement>('#ar-btn');
+    this.arHud = this.requireEl('#ar-hud');
+    this.arStatusEl = this.requireEl('#ar-status');
+    this.arNoteEl = this.requireEl('#ar-note');
+    this.arOpacitySlider = this.requireEl<HTMLInputElement>('#ar-opacity-slider');
     this.gyroBtn = this.requireEl<HTMLButtonElement>('#gyro-btn');
     this.ecoBtn = this.requireEl<HTMLButtonElement>('#eco-btn');
     this.vrBtn = this.requireEl<HTMLButtonElement>('#vr-btn');
@@ -147,19 +164,22 @@ class VisorDeBolsilloApp {
     this.hotspotModalNote = this.requireEl('#hotspot-modal-note');
     this.hotspotModalSources = this.requireEl('#hotspot-modal-sources');
 
-    // 1. Renderer WebGL de alta nitidez (0 FPS en reposo => podemos usar antialias + DPR hasta 2.5)
+    // 1. Renderer WebGL de alta nitidez (alpha:true permite composición sobre cámara AR sin perder 0 FPS)
     this.renderer = new WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
-      alpha: false,
+      alpha: true,
       depth: false,
       stencil: false,
       powerPreference: 'high-performance',
     });
+    this.renderer.setClearColor(0x0e0e10, 1);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.xr.enabled = true;
+    this.shaderBundle.uniforms.uViewportAspect.value =
+      window.innerWidth / Math.max(1, window.innerHeight);
 
     // 2. Escena + Malla panorámica adaptada a la proyección real de la fotografía
     this.scene = new Scene();
@@ -339,7 +359,7 @@ class VisorDeBolsilloApp {
     trackAnalyticsEvent({ type: 'space_visit', spaceId: this.activeSpace.id });
     this.setupPwa();
 
-    // 7. Controlador de giroscopio móvil (con banda muerta para preservar 0 FPS en reposo)
+    // 7. Controlador de giroscopio móvil + Cámara AR + Detector de pasos al caminar
     this.gyroController = new GyroController(({ deltaYawRad, deltaPitchRad }) => {
       this.yawRad += deltaYawRad;
       this.pitchRad += deltaPitchRad;
@@ -348,6 +368,11 @@ class VisorDeBolsilloApp {
     if (!GyroController.isSupported()) {
       this.gyroBtn.hidden = true;
     }
+
+    this.cameraAr = new CameraArController(this.requireEl<HTMLVideoElement>('#visor-ar-video'));
+    this.stepWalk = new StepWalkDetector({
+      onStep: () => this.handleWalkStep(),
+    });
 
     this.bindGlobalEvents();
     this.applyInitialCamera(this.activeSpace);
@@ -758,6 +783,8 @@ class VisorDeBolsilloApp {
     // 2. Resize responsivo (móvil rotación portrait/landscape)
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.shaderBundle.uniforms.uViewportAspect.value =
+        window.innerWidth / Math.max(1, window.innerHeight);
       this.syncResponsiveFov(this.activeSpace);
       this.renderer.setSize(window.innerWidth, window.innerHeight, false);
       this.renderLoop.markDirty('resize');
@@ -826,6 +853,16 @@ class VisorDeBolsilloApp {
     });
 
     this.ecoBtn.addEventListener('click', () => this.demoShowcaseModal.open('network'));
+    this.arBtn.addEventListener('click', () => void this.toggleArMode());
+    this.requireEl('#ar-exit-btn').addEventListener('click', () => this.exitArMode());
+    this.requireEl('#ar-step-btn').addEventListener('click', () => this.stepWalk.triggerManualStep());
+    this.requireEl('#ar-portal-toggle').addEventListener('click', () => this.toggleArPortalImmersion());
+    this.arOpacitySlider.addEventListener('input', () => {
+      const val = Number(this.arOpacitySlider.value) / 100;
+      this.shaderBundle.uniforms.uArOpacity.value = MathUtils.clamp(val, 0.2, 1);
+      this.renderLoop.markDirty('glsl-transition');
+    });
+    this.arHud.addEventListener('pointerdown', (ev) => ev.stopPropagation());
     this.gyroBtn.addEventListener('click', () => {
       void this.gyroController.toggle().then((active) => {
         this.gyroBtn.classList.toggle('is-active', active);
@@ -855,6 +892,181 @@ class VisorDeBolsilloApp {
 
     // 4. Modo WebXR inmersivo (oculta todo el DOM y activa sprites 3D en HotspotLayer)
     this.vrBtn.addEventListener('click', () => void this.toggleWebXR());
+  }
+
+  private async toggleArMode(): Promise<void> {
+    if (this.arModeActive) {
+      this.exitArMode();
+      return;
+    }
+
+    if (this.autoTour.isActive()) {
+      this.autoTour.stop();
+    }
+
+    this.arModeActive = true;
+    this.arPortalImmersed = false;
+    this.arPortalSteps = 0;
+    this.arBtn.classList.add('is-active');
+    this.arHud.hidden = false;
+    this.arNoteEl.hidden = true;
+    this.setPanelsHidden(true);
+    trackAnalyticsEvent({ type: 'ar_camera_start', spaceId: this.activeSpace.id });
+
+    // 1. Intenta WebXR immersive-ar 6DOF si el dispositivo Android ARCore lo soporta
+    const xr = navigator.xr;
+    if (xr && window.isSecureContext) {
+      try {
+        const arSupported = await xr.isSessionSupported('immersive-ar');
+        if (arSupported) {
+          const session = await xr.requestSession('immersive-ar', {
+            optionalFeatures: ['local-floor', 'dom-overlay'],
+            domOverlay: { root: this.requireEl('#visor-app') },
+          } as XRSessionInit);
+
+          this.renderer.setClearColor(0x000000, 0);
+          this.shaderBundle.uniforms.uArOpacity.value = 0.92;
+          this.shaderBundle.uniforms.uPortalRadius.value = 0.42;
+          this.arStatusEl.textContent = '🌐 WebXR AR 6DOF activo · Camina hacia el portal';
+          this.renderLoop.setXRPresenting(true);
+
+          session.addEventListener('end', () => {
+            this.renderLoop.setXRPresenting(false);
+            this.exitArMode();
+          });
+
+          await this.renderer.xr.setSession(session);
+          return;
+        }
+      } catch {
+        // Continúa limpiamente hacia el Modo Portal AR Universal (cámara + sensores)
+      }
+    }
+
+    // 2. Modo Portal AR Universal (iPhone iOS + Android + Laptop con cámara)
+    this.renderer.setClearColor(0x000000, 0);
+    const camResult = await this.cameraAr.start();
+    const gyroOk = await this.gyroController.enable();
+    if (gyroOk) this.gyroBtn.classList.add('is-active');
+    await this.stepWalk.enable();
+
+    if (!camResult.ok && camResult.message) {
+      this.arNoteEl.textContent = camResult.message;
+      this.arNoteEl.hidden = false;
+    }
+
+    this.arOpacitySlider.value = '94';
+    this.shaderBundle.uniforms.uArOpacity.value = 0.94;
+    this.animatePortalRadius(0.36);
+    this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Da 3 pasos para cruzar (0/3)';
+  }
+
+  private exitArMode(): void {
+    if (!this.arModeActive) return;
+    this.arModeActive = false;
+    this.arPortalImmersed = false;
+    this.arPortalSteps = 0;
+
+    if (this.renderer.xr.isPresenting) {
+      void this.renderer.xr.getSession()?.end();
+    }
+
+    this.cameraAr.stop();
+    this.stepWalk.disable();
+    this.stepWalk.resetSteps();
+    this.gyroController.disable();
+    this.gyroBtn.classList.remove('is-active');
+    this.arBtn.classList.remove('is-active');
+    this.arHud.hidden = true;
+    this.arNoteEl.hidden = true;
+
+    this.renderer.setClearColor(0x0e0e10, 1);
+    this.shaderBundle.uniforms.uArOpacity.value = 1.0;
+    this.shaderBundle.uniforms.uPortalRadius.value = 2.0;
+    this.renderLoop.markDirty('glsl-transition');
+  }
+
+  private toggleArPortalImmersion(): void {
+    if (!this.arModeActive) return;
+    this.arPortalImmersed = !this.arPortalImmersed;
+    if (this.arPortalImmersed) {
+      this.arPortalSteps = 3;
+      this.animatePortalRadius(1.75);
+      this.arStatusEl.textContent = `✦ Dentro de ${this.activeSpace.name} · Gira 360° o camina a la siguiente sala`;
+    } else {
+      this.arPortalSteps = 0;
+      this.animatePortalRadius(0.36);
+      this.arStatusEl.textContent = '🚪 Portal 1820 abierto · Da 3 pasos para cruzar (0/3)';
+    }
+  }
+
+  /**
+   * Cada paso real (acelerómetro o botón táctil):
+   * - Antes de cruzar: expande el portal dorado (0.36 -> 0.56 -> 0.85 -> inmersión total).
+   * - Ya inmerso: produce un impulso suave hacia adelante y al 3.er paso cruza
+   *   automáticamente a la siguiente sala adyacente del recorrido.
+   */
+  private handleWalkStep(): void {
+    if (!this.arModeActive) return;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(14);
+      } catch {
+        // Ignora si el navegador restringe vibración
+      }
+    }
+
+    // Pequeño pulso de zoom de cámara simulando zancada natural
+    const baseFov = this.camera.fov;
+    this.renderLoop.startTransition('step-pulse', 240, (t) => {
+      const pulse = Math.sin(t * Math.PI);
+      this.camera.fov = MathUtils.clamp(baseFov - pulse * 2.2, 34, 82);
+      this.camera.updateProjectionMatrix();
+    });
+
+    this.arPortalSteps += 1;
+
+    if (!this.arPortalImmersed) {
+      if (this.arPortalSteps === 1) {
+        this.animatePortalRadius(0.54);
+        this.arStatusEl.textContent = '🚪 Acercándote al portal... (1/3 pasos)';
+      } else if (this.arPortalSteps === 2) {
+        this.animatePortalRadius(0.84);
+        this.arStatusEl.textContent = '🚪 ¡Un paso más para entrar a San Lorenzo! (2/3)';
+      } else {
+        this.arPortalImmersed = true;
+        this.arPortalSteps = 0;
+        this.animatePortalRadius(1.75);
+        this.arStatusEl.textContent = `✦ ¡Entraste a ${this.activeSpace.name}! Gira 360° o camina para avanzar`;
+      }
+      return;
+    }
+
+    // Ya inmerso: cada 3 pasos avanza automáticamente al siguiente ambiente conectado
+    if (this.arPortalSteps >= 3) {
+      this.arPortalSteps = 0;
+      const nextPortal = this.activeSpace.portals[0];
+      if (nextPortal) {
+        this.arStatusEl.textContent = `👣 Avanzando hacia ${nextPortal.label}...`;
+        void this.navigateToSpace(nextPortal.targetSpaceId).then(() => {
+          if (this.arModeActive) {
+            this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira 360° o sigue caminando`;
+          }
+        });
+      }
+    } else {
+      this.arStatusEl.textContent = `👣 Caminando en ${this.activeSpace.name} (${this.arPortalSteps}/3 pasos para avanzar)`;
+    }
+  }
+
+  private animatePortalRadius(targetRadius: number): void {
+    const startRadius = this.shaderBundle.uniforms.uPortalRadius.value;
+    this.renderLoop.startTransition('ar-portal-radius', 280, (t) => {
+      const eased = 1 - Math.pow(1 - t, 3);
+      this.shaderBundle.uniforms.uPortalRadius.value =
+        startRadius + (targetRadius - startRadius) * eased;
+    });
   }
 
   private async toggleWebXR(): Promise<void> {

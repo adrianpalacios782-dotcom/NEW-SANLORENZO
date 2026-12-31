@@ -7,7 +7,8 @@ export type ClientAnalyticsEventType =
   | 'language_switch'
   | 'auto_tour_start'
   | 'quiz_completed'
-  | 'cinematic_1817_play';
+  | 'cinematic_1817_play'
+  | 'ar_camera_start';
 
 export interface ClientAnalyticsPayload {
   type: ClientAnalyticsEventType;

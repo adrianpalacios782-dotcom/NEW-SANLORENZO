@@ -27,25 +27,33 @@ export interface PanoramaShaderUniforms {
   uRoomTransition: IUniform<number>;
   /** Tiempo de shader (solo avanza durante ventanas activas; 0 FPS en reposo) */
   uTime: IUniform<number>;
+  /** Opacidad del mundo 360° sobre la cámara AR (1.0 = opaco normal, <1.0 = fusión AR) */
+  uArOpacity: IUniform<number>;
+  /** Radio del Portal Dimensional AR (>= 1.5 = pantalla completa normal, 0.35 = portal) */
+  uPortalRadius: IUniform<number>;
+  /** Relación de aspecto del viewport para mantener el portal ovalado perfecto */
+  uViewportAspect: IUniform<number>;
 }
 
 const VERTEX_SHADER = /* glsl */ `
   precision highp float;
   varying vec2 vUv;
+  varying vec2 vNdc;
   void main() {
     vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    gl_Position = clip;
+    vNdc = clip.xy / max(0.0001, clip.w);
   }
 `;
 
 /**
- * Fragment Shader Antigravedad HD (highp + sRGB colorspace + CAS sharpening).
+ * Fragment Shader Antigravedad HD + Portal Dimensional AR.
  *
- * Correcciones clave de calidad fotográfica:
- * 1. `precision highp float`: evita cuantización de coordenadas UV en texturas 4096px.
- * 2. `#include <colorspace_fragment>`: preserva el rango dinámico y brillo sRGB real.
- * 3. Contrast-Adaptive Sharpening ligero (5 muestras): realza madera, piedra y carteles
- *    sin halos ni ruido y sin romper el presupuesto 0 FPS en reposo.
+ * - `precision highp float`: nitidez 4K sin cuantización de UVs.
+ * - `#include <colorspace_fragment>`: fidelidad cromática sRGB real.
+ * - Portal AR dorado (`uPortalRadius`) + mezcla `Cámara Real ↔ 360°/1820` (`uArOpacity`)
+ *   en el mismo único draw call (0 sobrecarga en móvil).
  */
 const FRAGMENT_SHADER = /* glsl */ `
   precision highp float;
@@ -59,8 +67,12 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uEraMix;
   uniform float uRoomTransition;
   uniform float uTime;
+  uniform float uArOpacity;
+  uniform float uPortalRadius;
+  uniform float uViewportAspect;
 
   varying vec2 vUv;
+  varying vec2 vNdc;
 
   float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -72,7 +84,6 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 c = texture2D(tex, uv).rgb;
     if (uSharpness <= 0.001) return c;
 
-    // Filtro de nitidez adaptativo ligero (unsharp mask acotado para evitar halos)
     vec3 n = texture2D(tex, uv + vec2(0.0, uTexelSize.y)).rgb;
     vec3 s = texture2D(tex, uv - vec2(0.0, uTexelSize.y)).rgb;
     vec3 e = texture2D(tex, uv + vec2(uTexelSize.x, 0.0)).rgb;
@@ -90,7 +101,6 @@ const FRAGMENT_SHADER = /* glsl */ `
       return colPresent;
     }
 
-    // Ondulación gravitacional solo durante la transición entre épocas
     float wavePulse = sin(era * 3.14159265);
     vec2 uv1820 = uv;
     if (wavePulse > 0.02) {
@@ -100,7 +110,6 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 col1820 = sampleCrisp(texB, uv1820);
     vec3 blended = mix(colPresent, col1820, smoothstep(0.0, 1.0, era));
 
-    // Atmósfera luminosa de 1820 (luz dorada chapaca, conservando 100% la nitidez)
     vec3 warmGold = vec3(
       dot(blended, vec3(0.393, 0.769, 0.189)),
       dot(blended, vec3(0.349, 0.686, 0.168)),
@@ -109,7 +118,6 @@ const FRAGMENT_SHADER = /* glsl */ `
     vec3 archival = mix(blended, warmGold, 0.22) * vec3(1.06, 0.99, 0.89);
     blended = mix(blended, archival, era);
 
-    // Partículas doradas temporales sutiles en modo Antigravedad 1820
     if (era > 0.2) {
       vec2 grid = floor(uv * vec2(74.0, 36.0));
       float rnd = hash21(grid);
@@ -124,10 +132,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
-    // Invertir horizontalmente por proyección interior BackSide
     vec2 baseUv = vec2(1.0 - vUv.x, vUv.y);
 
-    // Ligero zoom cinematográfico durante crossfade entre salas
     float zoom = 1.0 - (uRoomTransition * 0.05);
     vec2 zoomedUv = (baseUv - 0.5) * zoom + 0.5;
 
@@ -138,11 +144,26 @@ const FRAGMENT_SHADER = /* glsl */ `
       currentCol = mix(currentCol, nextCol, smoothstep(0.0, 1.0, uRoomTransition));
     }
 
-    // Viñeta extremadamente sutil en bordes superior/inferior para lectura del HUD
     float polarVignette = smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
     currentCol *= mix(0.9, 1.0, polarVignette);
 
-    gl_FragColor = vec4(currentCol, 1.0);
+    float alpha = uArOpacity;
+
+    // Máscara de Portal Dimensional AR (arco vertical luminoso sobre la cámara real)
+    if (uPortalRadius < 1.55) {
+      vec2 portalCoords = vec2(vNdc.x * min(uViewportAspect, 1.45), vNdc.y * 0.76);
+      float dist = length(portalCoords);
+      float inside = 1.0 - smoothstep(uPortalRadius - 0.045, uPortalRadius + 0.015, dist);
+      float ring =
+        smoothstep(uPortalRadius - 0.055, uPortalRadius - 0.01, dist) *
+        (1.0 - smoothstep(uPortalRadius - 0.005, uPortalRadius + 0.04, dist));
+
+      vec3 bronzeHalo = vec3(0.92, 0.72, 0.36) * ring * 1.25;
+      currentCol = currentCol * inside + bronzeHalo;
+      alpha = clamp(inside * uArOpacity + ring * 0.95, 0.0, 1.0);
+    }
+
+    gl_FragColor = vec4(currentCol, alpha);
     #include <colorspace_fragment>
   }
 `;
@@ -163,7 +184,6 @@ export function createPanoramaGeometry(projection: PanoramaProjection): BufferGe
   const arcLength = projection.radius * hfovRad;
   const cylHeight = arcLength / projection.aspectRatio;
 
-  // Mayor densidad horizontal (96 segmentos) para curvas arquitectónicas suaves
   const thetaStart = Math.PI - hfovRad * 0.5;
   return new CylinderGeometry(
     projection.radius,
@@ -193,6 +213,9 @@ export function createPanoramaShaderMaterial(): {
     uEraMix: { value: 0.0 },
     uRoomTransition: { value: 0.0 },
     uTime: { value: 0.0 },
+    uArOpacity: { value: 1.0 },
+    uPortalRadius: { value: 2.0 },
+    uViewportAspect: { value: 1.0 },
   };
 
   const material = new ShaderMaterial({
@@ -201,6 +224,7 @@ export function createPanoramaShaderMaterial(): {
     fragmentShader: FRAGMENT_SHADER,
     side: BackSide,
     depthWrite: false,
+    transparent: true,
   });
 
   return {

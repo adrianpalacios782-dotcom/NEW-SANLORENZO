@@ -171,7 +171,8 @@ export class HotspotLayer {
           portalNode.el,
           camera,
           viewportWidth,
-          viewportHeight
+          viewportHeight,
+          true
         );
       }
     }
@@ -265,11 +266,14 @@ export class HotspotLayer {
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'visor-portal';
-    btn.setAttribute('aria-label', `Ir a ${portal.label}`);
+    btn.className = 'visor-portal visor-portal--floor';
+    btn.setAttribute('aria-label', `Caminar hacia ${portal.label}`);
     btn.innerHTML = `
-      <span class="visor-portal__chevron" aria-hidden="true">↗</span>
-      <span>${this.escapeHtml(portal.label)}</span>
+      <span class="visor-portal__disc" aria-hidden="true">
+        <span class="visor-portal__pulse"></span>
+        <span class="visor-portal__step">👣</span>
+      </span>
+      <span class="visor-portal__label">${this.escapeHtml(portal.label)}</span>
     `;
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -285,7 +289,8 @@ export class HotspotLayer {
     el: HTMLElement,
     camera: PerspectiveCamera,
     width: number,
-    height: number
+    height: number,
+    scaleByDistance = false
   ): void {
     this.tempVec.copy(worldPos).project(camera);
     const inFront = this.tempVec.z < 1 && this.tempVec.z > -1;
@@ -301,6 +306,14 @@ export class HotspotLayer {
 
     el.style.opacity = '1';
     el.style.pointerEvents = 'auto';
+
+    if (scaleByDistance) {
+      const dist = Math.max(4, camera.position.distanceTo(worldPos));
+      const scale = MathUtils.clamp(12 / dist, 0.85, 1.32);
+      el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
+      return;
+    }
+
     el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
   }
 

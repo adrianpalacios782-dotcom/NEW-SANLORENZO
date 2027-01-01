@@ -25,6 +25,8 @@ export interface PanoramaShaderUniforms {
   uEraMix: IUniform<number>;
   /** 0.0 = Sala actual, 1.0 = Sala siguiente (crossfade + zoom <300ms) */
   uRoomTransition: IUniform<number>;
+  /** 0.0 = Nítido normal, 1.0 = Empuje óptico radial al cruzar puerta caminando */
+  uMotionBlur: IUniform<number>;
   /** Tiempo de shader (solo avanza durante ventanas activas; 0 FPS en reposo) */
   uTime: IUniform<number>;
   /** Opacidad del mundo 360° sobre la cámara AR (1.0 = opaco normal, <1.0 = fusión AR) */
@@ -66,6 +68,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uSharpness;
   uniform float uEraMix;
   uniform float uRoomTransition;
+  uniform float uMotionBlur;
   uniform float uTime;
   uniform float uArOpacity;
   uniform float uPortalRadius;
@@ -134,13 +137,23 @@ const FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec2 baseUv = vec2(1.0 - vUv.x, vUv.y);
 
-    float zoom = 1.0 - (uRoomTransition * 0.05);
+    float zoom = 1.0 - (uRoomTransition * 0.05) - (uMotionBlur * 0.075);
     vec2 zoomedUv = (baseUv - 0.5) * zoom + 0.5;
 
     vec3 currentCol = sampleSpace(uTexPresent, uTex1820, zoomedUv, uEraMix);
 
+    // Empuje óptico radial (Optical Dolly Motion-Blur) al atravesar una puerta caminando
+    if (uMotionBlur > 0.005) {
+      vec2 radialDir = (baseUv - 0.5) * uMotionBlur * 0.028;
+      vec3 tap1 = sampleSpace(uTexPresent, uTex1820, clamp(zoomedUv - radialDir, 0.002, 0.998), uEraMix);
+      vec3 tap2 = sampleSpace(uTexPresent, uTex1820, clamp(zoomedUv - radialDir * 2.0, 0.002, 0.998), uEraMix);
+      currentCol = (currentCol * 0.46 + tap1 * 0.34 + tap2 * 0.20) + vec3(0.05, 0.038, 0.02) * uMotionBlur;
+    }
+
     if (uRoomTransition > 0.001) {
-      vec3 nextCol = sampleSpace(uTexNextPresent, uTexNext1820, baseUv, uEraMix);
+      float nextZoom = 1.0 + (1.0 - uRoomTransition) * uMotionBlur * 0.04;
+      vec2 nextUv = clamp((baseUv - 0.5) * nextZoom + 0.5, 0.002, 0.998);
+      vec3 nextCol = sampleSpace(uTexNextPresent, uTexNext1820, nextUv, uEraMix);
       currentCol = mix(currentCol, nextCol, smoothstep(0.0, 1.0, uRoomTransition));
     }
 
@@ -214,6 +227,7 @@ export function createPanoramaShaderMaterial(): {
     uSharpness: { value: 0.32 },
     uEraMix: { value: 0.0 },
     uRoomTransition: { value: 0.0 },
+    uMotionBlur: { value: 0.0 },
     uTime: { value: 0.0 },
     uArOpacity: { value: 1.0 },
     uPortalRadius: { value: 2.0 },

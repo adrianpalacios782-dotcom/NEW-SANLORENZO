@@ -42,29 +42,41 @@
             <span class="fps-pill__dot" aria-hidden="true"></span>
             <span id="fps-text">0 FPS</span>
           </span>
+          <button type="button" class="topbar-pill topbar-pill--primary glass-panel" id="walk-btn" aria-label="Activar Modo Caminar Inmersivo" title="Caminar por la casa sin cámara">
+            <span class="topbar-pill__icon" aria-hidden="true">🚶</span>
+            <span>Caminar</span>
+          </button>
           <button type="button" class="topbar-pill glass-panel" id="present-btn" aria-label="Iniciar Modo Presentación" title="Modo Presentación Interactivo">
             <span class="topbar-pill__icon" aria-hidden="true">▶</span>
             <span>Presentar</span>
           </button>
-          <button type="button" class="topbar-pill glass-panel" id="hud-toggle-btn" aria-label="Ocultar o mostrar controles" title="Ocultar paneles (Modo Cine · tecla H)">
-            <span class="topbar-pill__icon" aria-hidden="true">👁</span>
-            <span id="hud-toggle-label">Ocultar</span>
-          </button>
-          <button type="button" class="topbar-pill glass-panel" id="ar-btn" aria-label="Activar Modo Cámara AR y Caminata" title="Portal AR con Cámara y Pasos">
-            <span class="topbar-pill__icon" aria-hidden="true">📷</span>
-            <span>AR</span>
-          </button>
-          <button type="button" class="topbar-pill glass-panel" id="gyro-btn" aria-label="Activar giroscopio móvil" title="Giroscopio móvil">
-            <span class="topbar-pill__icon" aria-hidden="true">🧭</span>
-          </button>
-          <button type="button" class="topbar-pill glass-panel" id="eco-btn" aria-label="Red Patrimonial de Tarija y QR" title="Red Patrimonial y QR">
-            <span class="topbar-pill__icon" aria-hidden="true">🗺</span>
-            <span>QR</span>
-          </button>
-          <button type="button" class="topbar-pill glass-panel" id="vr-btn" aria-label="Activar modo VR">
-            <span class="topbar-pill__icon" aria-hidden="true">🥽</span>
-            <span>VR</span>
-          </button>
+          <div class="topbar-menu-wrap">
+            <button type="button" class="topbar-pill glass-panel" id="more-menu-btn" aria-expanded="false" aria-haspopup="menu" aria-label="Más herramientas" title="Más opciones">
+              <span>⋯</span>
+            </button>
+            <div class="topbar-dropdown glass-panel" id="more-menu" role="menu" hidden>
+              <button type="button" class="topbar-dropdown__item" id="hud-toggle-btn" role="menuitem">
+                <span aria-hidden="true">👁</span>
+                <span id="hud-toggle-label">Ocultar paneles</span>
+              </button>
+              <button type="button" class="topbar-dropdown__item" id="gyro-btn" role="menuitem">
+                <span aria-hidden="true">🧭</span>
+                <span>Giroscopio 3D</span>
+              </button>
+              <button type="button" class="topbar-dropdown__item" id="eco-btn" role="menuitem">
+                <span aria-hidden="true">🗺</span>
+                <span>Red Patrimonial y QR</span>
+              </button>
+              <button type="button" class="topbar-dropdown__item" id="ar-btn" role="menuitem">
+                <span aria-hidden="true">📷</span>
+                <span>Portal AR (Cámara · Beta)</span>
+              </button>
+              <button type="button" class="topbar-dropdown__item" id="vr-btn" role="menuitem">
+                <span aria-hidden="true">🥽</span>
+                <span>Modo Gafas VR</span>
+              </button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -76,6 +88,39 @@
           <span class="gaze-card__sub" id="gaze-card-sub"></span>
         </button>
       </div>
+
+      <!-- HUD Minimalista de Caminata Inmersiva Continua (Sin Cámara Trasera) -->
+      <section class="walk-hud glass-panel" id="walk-hud" hidden aria-label="Controles de caminata inmersiva">
+        <div class="walk-hud__top">
+          <div class="walk-hud__route">
+            <span class="walk-hud__room" id="walk-room-from">Fachada</span>
+            <span class="walk-hud__arrow" aria-hidden="true">→</span>
+            <span class="walk-hud__next" id="walk-room-next">Galería</span>
+          </div>
+          <div class="walk-hud__badges">
+            <span class="ar-sensor-badge" id="walk-badge-gyro">🧭 Giro</span>
+            <span class="ar-sensor-badge" id="walk-badge-step">👣 Pasos</span>
+            <button type="button" class="mini-pill-btn" id="walk-exit-btn">✕ Salir</button>
+          </div>
+        </div>
+
+        <div class="walk-progress-track" aria-hidden="true">
+          <div class="walk-progress-track__fill" id="walk-progress-fill"></div>
+        </div>
+
+        <div class="walk-hud__controls">
+          <button type="button" class="walk-hold-btn" id="walk-hold-btn">
+            <span aria-hidden="true">👣</span>
+            <span>Mantén para caminar</span>
+          </button>
+          <button type="button" class="pres-ctrl-btn" id="walk-back-btn" title="Retroceder">
+            ↩ Atrás
+          </button>
+          <button type="button" class="pres-ctrl-btn is-active" id="walk-sound-btn" aria-label="Activar o silenciar sonido de pisadas" title="Sonido de pisadas y ambiente">
+            🔊
+          </button>
+        </div>
+      </section>
 
       <!-- HUD Flotante del Modo Portal AR + Caminata por Sensores -->
       <section class="ar-hud glass-panel" id="ar-hud" hidden aria-label="Controles de Realidad Aumentada">

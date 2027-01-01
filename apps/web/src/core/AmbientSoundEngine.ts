@@ -1,6 +1,7 @@
 import type { CinematicScene } from '@visor/shared';
 
-type AmbientMode = CinematicScene['ambientType'];
+export type AmbientMode = CinematicScene['ambientType'];
+export type FootstepSurface = 'stone' | 'wood';
 
 /**
  * AmbientSoundEngine — Paisaje sonoro procedural con Web Audio API (0 KB de descarga).
@@ -19,7 +20,103 @@ export class AmbientSoundEngine {
   private droneOscA: OscillatorNode | null = null;
   private droneOscB: OscillatorNode | null = null;
   private noiseSource: AudioBufferSourceNode | null = null;
+  private footstepBuffer: AudioBuffer | null = null;
   private muted = false;
+
+  public static surfaceForSpace(spaceId: string): FootstepSurface {
+    if (
+      spaceId === 'fachada-principal' ||
+      spaceId === 'patio-principal' ||
+      spaceId === 'jardin-pozo'
+    ) {
+      return 'stone';
+    }
+    return 'wood';
+  }
+
+  public static ambientForSpace(spaceId: string): AmbientMode {
+    if (spaceId === 'fachada-principal' || spaceId === 'balcon-mirador') return 'wind';
+    if (spaceId === 'patio-principal' || spaceId === 'jardin-pozo') return 'courtyard';
+    return 'candle';
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  /**
+   * Sintetiza una pisada breve y orgánica diferenciada por superficie (0 KB de descarga):
+   * - `stone`: empedrado / piedra de río en exteriores (patio, fachada, jardín).
+   * - `wood`: entablado colonial de madera y sala de adobe en interiores.
+   */
+  public playFootstep(surface: FootstepSurface): void {
+    if (this.muted || typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+
+      if (!this.footstepBuffer || this.footstepBuffer.sampleRate !== ctx.sampleRate) {
+        const len = Math.floor(ctx.sampleRate * 0.08);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          const env = Math.pow(1 - i / len, 2.2);
+          ch[i] = (Math.random() * 2 - 1) * env;
+        }
+        this.footstepBuffer = buf;
+      }
+
+      const pitchJitter = 0.92 + Math.random() * 0.16;
+
+      // Capa 1: textura de suela sobre piedra/madera
+      const src = ctx.createBufferSource();
+      src.buffer = this.footstepBuffer;
+      src.playbackRate.value = pitchJitter;
+
+      const band = ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = surface === 'stone' ? 1150 * pitchJitter : 420 * pitchJitter;
+      band.Q.value = surface === 'stone' ? 1.4 : 2.1;
+
+      const noiseGain = ctx.createGain();
+      noiseGain.gain.setValueAtTime(surface === 'stone' ? 0.14 : 0.09, now);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0008, now + (surface === 'stone' ? 0.055 : 0.075));
+
+      src.connect(band);
+      band.connect(noiseGain);
+      noiseGain.connect(ctx.destination);
+      src.start(now);
+
+      // Capa 2: golpe grave corto del talón (resonancia de tabla de madera o losa)
+      const thud = ctx.createOscillator();
+      thud.type = 'sine';
+      const startFreq = (surface === 'wood' ? 145 : 110) * pitchJitter;
+      thud.frequency.setValueAtTime(startFreq, now);
+      thud.frequency.exponentialRampToValueAtTime(48, now + 0.065);
+
+      const thudGain = ctx.createGain();
+      thudGain.gain.setValueAtTime(surface === 'wood' ? 0.16 : 0.1, now);
+      thudGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.07);
+
+      thud.connect(thudGain);
+      thudGain.connect(ctx.destination);
+      thud.start(now);
+      thud.stop(now + 0.075);
+    } catch {
+      // Silencio seguro si el navegador bloquea audio
+    }
+  }
 
   public start(mode: AmbientMode): void {
     if (typeof window === 'undefined') return;
@@ -83,6 +180,7 @@ export class AmbientSoundEngine {
     this.droneOscA = null;
     this.droneOscB = null;
     this.noiseSource = null;
+    this.footstepBuffer = null;
 
     if (ctxToClose) {
       setTimeout(() => {

@@ -23,6 +23,7 @@ import { PassportModal } from './components/PassportModal.js';
 import { PresentationHud } from './components/PresentationHud.js';
 import { TimeSlider } from './components/TimeSlider.js';
 import { trackAnalyticsEvent } from './core/analyticsClient.js';
+import { AmbientSoundEngine } from './core/AmbientSoundEngine.js';
 import {
   AutoTourController,
   type PresentationSnapshot,
@@ -36,6 +37,7 @@ import {
 import { RenderLoop } from './core/RenderLoop.js';
 import { StepWalkDetector } from './core/StepWalkDetector.js';
 import { TextureCache } from './core/TextureCache.js';
+import { WalkLocomotionController } from './core/WalkLocomotionController.js';
 
 /**
  * VisorDeBolsilloApp — Ensamblado raíz de la arquitectura "Sistema Antigravedad".
@@ -69,10 +71,16 @@ class VisorDeBolsilloApp {
   private readonly gyroController: GyroController;
   private readonly cameraAr: CameraArController;
   private readonly stepWalk: StepWalkDetector;
+  private readonly walkLocomotion: WalkLocomotionController;
+  private readonly walkSound = new AmbientSoundEngine();
   private readonly autoTour: AutoTourController;
   private readonly presentationHud: PresentationHud;
   private readonly cinematicPlayer: Cinematic1817Player;
   private deferredInstallPrompt: { prompt: () => Promise<void> } | null = null;
+  private walkModeActive = false;
+  private walkTransitionPending = false;
+  private walkHoldStartMs = 0;
+  private walkBackStartMs = 0;
   private arModeActive = false;
   private arPortalImmersed = false;
   private arPortalSteps = 0;
@@ -80,6 +88,7 @@ class VisorDeBolsilloApp {
   private walkDepthLevel = 0;
   private walkForwardDist = 0;
   private walkBobY = 0;
+  private walkRollRad = 0;
   private arSensorCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Estado de cámara esférica controlada por arrastre + inercia acotada
@@ -106,6 +115,18 @@ class VisorDeBolsilloApp {
   private readonly miniDock: HTMLElement;
   private readonly miniToggleEraBtn: HTMLButtonElement;
   private readonly presentBtn: HTMLButtonElement;
+  private readonly walkBtn: HTMLButtonElement;
+  private readonly moreMenuBtn: HTMLButtonElement;
+  private readonly moreMenu: HTMLElement;
+  private readonly walkHud: HTMLElement;
+  private readonly walkRoomFrom: HTMLElement;
+  private readonly walkRoomNext: HTMLElement;
+  private readonly walkBadgeGyro: HTMLElement;
+  private readonly walkBadgeStep: HTMLElement;
+  private readonly walkProgressFill: HTMLElement;
+  private readonly walkHoldBtn: HTMLButtonElement;
+  private readonly walkBackBtn: HTMLButtonElement;
+  private readonly walkSoundBtn: HTMLButtonElement;
   private readonly arBtn: HTMLButtonElement;
   private readonly arHud: HTMLElement;
   private readonly arStatusEl: HTMLElement;
@@ -154,6 +175,18 @@ class VisorDeBolsilloApp {
     this.miniDock = this.requireEl('#mini-dock');
     this.miniToggleEraBtn = this.requireEl<HTMLButtonElement>('#mini-toggle-era');
     this.presentBtn = this.requireEl<HTMLButtonElement>('#present-btn');
+    this.walkBtn = this.requireEl<HTMLButtonElement>('#walk-btn');
+    this.moreMenuBtn = this.requireEl<HTMLButtonElement>('#more-menu-btn');
+    this.moreMenu = this.requireEl('#more-menu');
+    this.walkHud = this.requireEl('#walk-hud');
+    this.walkRoomFrom = this.requireEl('#walk-room-from');
+    this.walkRoomNext = this.requireEl('#walk-room-next');
+    this.walkBadgeGyro = this.requireEl('#walk-badge-gyro');
+    this.walkBadgeStep = this.requireEl('#walk-badge-step');
+    this.walkProgressFill = this.requireEl('#walk-progress-fill');
+    this.walkHoldBtn = this.requireEl<HTMLButtonElement>('#walk-hold-btn');
+    this.walkBackBtn = this.requireEl<HTMLButtonElement>('#walk-back-btn');
+    this.walkSoundBtn = this.requireEl<HTMLButtonElement>('#walk-sound-btn');
     this.arBtn = this.requireEl<HTMLButtonElement>('#ar-btn');
     this.arHud = this.requireEl('#ar-hud');
     this.arStatusEl = this.requireEl('#ar-status');
@@ -217,7 +250,7 @@ class VisorDeBolsilloApp {
     // 3. Capa híbrida de hotspots (DOM + Raycaster + Sprites 3D en WebXR)
     this.hotspotLayer = new HotspotLayer(hotspotContainer, this.scene, {
       onSelectHotspot: (hotspot) => this.openHotspotModal(hotspot),
-      onSelectPortal: (portal) => void this.navigateToSpace(portal.targetSpaceId),
+      onSelectPortal: (portal) => void this.walkThroughPortal(portal),
       onGazeChange: (hotspot) => this.handleGazeFocusChange(hotspot),
     });
 
@@ -374,15 +407,19 @@ class VisorDeBolsilloApp {
     trackAnalyticsEvent({ type: 'space_visit', spaceId: this.activeSpace.id });
     this.setupPwa();
 
-    // 7. Controlador de giroscopio 3D + Cámara AR + Detector de pasos al caminar
+    // 7. Controlador de giroscopio 3D + Caminata Continua + Cámara AR opcional
     this.gyroController = new GyroController({
       onDelta: ({ deltaYawRad, deltaPitchRad }) => {
         this.yawRad += deltaYawRad;
         this.pitchRad += deltaPitchRad;
+        if (this.walkModeActive) {
+          this.updateWalkRouteLabels();
+        }
         this.renderLoop.markDirty('pointer');
       },
       onSensorActive: () => {
         this.setSensorBadge(this.arBadgeGyro, '🧭 Giro OK', 'ok');
+        this.setSensorBadge(this.walkBadgeGyro, '🧭 Giro OK', 'ok');
       },
     });
     if (!GyroController.isSupported()) {
@@ -390,14 +427,46 @@ class VisorDeBolsilloApp {
     }
 
     this.cameraAr = new CameraArController(this.requireEl<HTMLVideoElement>('#visor-ar-video'));
+    this.walkLocomotion = new WalkLocomotionController({
+      onFootstepImpact: () => {
+        this.walkSound.playFootstep(AmbientSoundEngine.surfaceForSpace(this.activeSpace.id));
+        this.vibrateStep(10);
+      },
+      onThresholdReached: (direction) => {
+        if (!this.walkModeActive || this.walkTransitionPending) return;
+        this.walkTransitionPending = true;
+        const targetId =
+          direction === 'forward' ? this.resolveNextWalkSpaceId() : this.resolvePrevWalkSpaceId();
+        void this.navigateToSpace(targetId, { walkDolly: true }).finally(() => {
+          this.walkLocomotion.resetForNewSpace();
+          this.walkTransitionPending = false;
+          if (this.walkModeActive) {
+            this.walkSound.setMode(AmbientSoundEngine.ambientForSpace(this.activeSpace.id));
+            this.updateWalkRouteLabels();
+            this.walkProgressFill.style.transform = 'scaleX(0.03)';
+            if (this.walkLocomotion.getSnapshot().isMoving) {
+              this.ensureWalkLoopRunning();
+            }
+          }
+        });
+      },
+    });
     this.stepWalk = new StepWalkDetector({
-      onStep: () => this.handleWalkStep(),
+      onStep: () => {
+        if (this.walkModeActive) {
+          this.walkLocomotion.addStepImpulse(1);
+          this.ensureWalkLoopRunning();
+        } else if (this.arModeActive) {
+          this.handleWalkStep();
+        }
+      },
       onMotionLevel: (level) => {
         const clamped = Math.max(0.06, Math.min(1, level));
         this.arMotionFill.style.transform = `scaleX(${clamped.toFixed(2)})`;
       },
       onSensorActive: () => {
         this.setSensorBadge(this.arBadgeStep, '👣 Pasos OK', 'ok');
+        this.setSensorBadge(this.walkBadgeStep, '👣 Pasos OK', 'ok');
       },
     });
 
@@ -448,10 +517,13 @@ class VisorDeBolsilloApp {
   }
 
   /**
-   * Transición cinematográfica GLSL (<260 ms) hacia otra sala usando texturas
-   * precargadas con createImageBitmap() en segundo plano.
+   * Transición cinematográfica GLSL hacia otra sala usando texturas precargadas
+   * con createImageBitmap(). Con `walkDolly: true` aplica empuje óptico radial (420 ms).
    */
-  public async navigateToSpace(targetSpaceId: string): Promise<void> {
+  public async navigateToSpace(
+    targetSpaceId: string,
+    options: { walkDolly?: boolean } = {}
+  ): Promise<void> {
     if (targetSpaceId === this.activeSpace.id) return;
     const nextSpace = getSpaceById(this.tour, targetSpaceId);
     if (!nextSpace) return;
@@ -511,44 +583,54 @@ class VisorDeBolsilloApp {
       this.shaderBundle.uniforms.uTexNextPresent.value = latestPresent;
       this.shaderBundle.uniforms.uTexNext1820.value = latest1820;
 
-      // Transición GLSL estrictamente acotada a 260 ms (<300 ms garantizado)
-      this.renderLoop.startTransition(
-        'room-crossfade',
-        260,
-        (progress, elapsedSec) => {
-          this.shaderBundle.uniforms.uRoomTransition.value = progress;
-          this.shaderBundle.uniforms.uTime.value = elapsedSec;
-        },
-        () => {
-          transitionCompleted = true;
-          // Actualiza la geometría cilíndrica/esférica a la relación de aspecto exacta de la nueva foto
-          const prevGeom = this.panoramaMesh.geometry;
-          this.panoramaMesh.geometry = createPanoramaGeometry(nextSpace.projection);
-          prevGeom.dispose();
+      // Transición GLSL: 420 ms con empuje óptico radial al cruzar caminando, o 260 ms estándar
+      const useWalkDolly = options.walkDolly === true;
+      const durationMs = useWalkDolly ? 420 : 260;
 
-          const finalPresent = latestPresent ?? nextPresent;
-          const final1820 = latest1820 ?? next1820;
-          this.shaderBundle.uniforms.uTexPresent.value = finalPresent;
-          this.shaderBundle.uniforms.uTex1820.value = final1820;
-          this.syncTexelSize(finalPresent);
-          this.shaderBundle.uniforms.uRoomTransition.value = 0.0;
+      await new Promise<void>((resolveTransition) => {
+        this.renderLoop.startTransition(
+          'room-crossfade',
+          durationMs,
+          (progress, elapsedSec) => {
+            this.shaderBundle.uniforms.uRoomTransition.value = progress;
+            this.shaderBundle.uniforms.uMotionBlur.value = useWalkDolly
+              ? Math.sin(progress * Math.PI)
+              : 0;
+            this.shaderBundle.uniforms.uTime.value = elapsedSec;
+          },
+          () => {
+            transitionCompleted = true;
+            // Actualiza la geometría cilíndrica/esférica a la relación de aspecto exacta de la nueva foto
+            const prevGeom = this.panoramaMesh.geometry;
+            this.panoramaMesh.geometry = createPanoramaGeometry(nextSpace.projection);
+            prevGeom.dispose();
 
-          this.activeSpace = nextSpace;
-          this.visitedSpaces.add(nextSpace.id);
-          trackAnalyticsEvent({ type: 'space_visit', spaceId: nextSpace.id });
-          this.textureCache.setPinnedKeys([
-            TextureCache.resolveTextureKey(nextSpace, 'present'),
-            TextureCache.resolveTextureKey(nextSpace, '1820'),
-          ]);
+            const finalPresent = latestPresent ?? nextPresent;
+            const final1820 = latest1820 ?? next1820;
+            this.shaderBundle.uniforms.uTexPresent.value = finalPresent;
+            this.shaderBundle.uniforms.uTex1820.value = final1820;
+            this.syncTexelSize(finalPresent);
+            this.shaderBundle.uniforms.uRoomTransition.value = 0.0;
+            this.shaderBundle.uniforms.uMotionBlur.value = 0.0;
 
-          this.applyInitialCamera(nextSpace);
-          this.hotspotLayer.setSpaceData(nextSpace.hotspots, nextSpace.portals, this.activePeriod);
-          this.bottomDrawer.setSpace(nextSpace, this.activePeriod);
-          this.updateTopModeLabel();
-          this.renderLoop.markDirty('texture-ready');
-          this.triggerPredictivePreload(nextSpace);
-        }
-      );
+            this.activeSpace = nextSpace;
+            this.visitedSpaces.add(nextSpace.id);
+            trackAnalyticsEvent({ type: 'space_visit', spaceId: nextSpace.id });
+            this.textureCache.setPinnedKeys([
+              TextureCache.resolveTextureKey(nextSpace, 'present'),
+              TextureCache.resolveTextureKey(nextSpace, '1820'),
+            ]);
+
+            this.applyInitialCamera(nextSpace);
+            this.hotspotLayer.setSpaceData(nextSpace.hotspots, nextSpace.portals, this.activePeriod);
+            this.bottomDrawer.setSpace(nextSpace, this.activePeriod);
+            this.updateTopModeLabel();
+            this.renderLoop.markDirty('texture-ready');
+            this.triggerPredictivePreload(nextSpace);
+            resolveTransition();
+          }
+        );
+      });
     } catch {
       // Ignora cancelaciones cuando el usuario salta rápidamente entre salas
     }
@@ -639,6 +721,7 @@ class VisorDeBolsilloApp {
     this.walkDepthLevel = 0;
     this.walkForwardDist = 0;
     this.walkBobY = 0;
+    this.walkRollRad = 0;
     this.camera.position.set(0, 0, 0);
     this.syncResponsiveFov(space);
     this.applyCameraOrientation();
@@ -696,6 +779,7 @@ class VisorDeBolsilloApp {
     );
     this.camera.rotation.y = this.yawRad;
     this.camera.rotation.x = this.pitchRad;
+    this.camera.rotation.z = this.walkRollRad;
     this.camera.updateMatrixWorld();
   }
 
@@ -742,10 +826,10 @@ class VisorDeBolsilloApp {
   private setPanelsHidden(hidden: boolean): void {
     this.panelsHidden = hidden;
     this.bottomStack.hidden = hidden;
-    this.miniDock.hidden = !hidden;
+    this.miniDock.hidden = !hidden || this.walkModeActive || this.arModeActive;
     this.bottomDrawer.setOpen(!hidden);
     this.hudToggleBtn.classList.toggle('is-active', hidden);
-    this.hudToggleLabel.textContent = hidden ? 'Mostrar' : 'Ocultar';
+    this.hudToggleLabel.textContent = hidden ? 'Mostrar paneles' : 'Ocultar paneles';
   }
 
   private bindGlobalEvents(): void {
@@ -871,6 +955,27 @@ class VisorDeBolsilloApp {
         }
       }
 
+      if (this.walkModeActive) {
+        if (key === 'ArrowUp' || key.toLowerCase() === 'w') {
+          ev.preventDefault();
+          this.walkLocomotion.setHoldDirection(1);
+          this.walkHoldBtn.classList.add('is-walking');
+          this.ensureWalkLoopRunning();
+          return;
+        }
+        if (key === 'ArrowDown' || key.toLowerCase() === 's') {
+          ev.preventDefault();
+          this.walkLocomotion.setHoldDirection(-1);
+          this.ensureWalkLoopRunning();
+          return;
+        }
+        if (key === 'Escape') {
+          ev.preventDefault();
+          this.exitWalkMode();
+          return;
+        }
+      }
+
       if (this.arModeActive) {
         if (key === 'ArrowUp' || key.toLowerCase() === 'w') {
           ev.preventDefault();
@@ -899,7 +1004,91 @@ class VisorDeBolsilloApp {
       }
     });
 
+    window.addEventListener('keyup', (ev) => {
+      if (!this.walkModeActive) return;
+      const k = ev.key.toLowerCase();
+      if (ev.key === 'ArrowUp' || k === 'w' || ev.key === 'ArrowDown' || k === 's') {
+        this.walkLocomotion.setHoldDirection(0);
+        this.walkHoldBtn.classList.remove('is-walking');
+      }
+    });
+
+    // Menú desplegable compacto ⋯ en cabecera móvil
+    const closeMoreMenu = (): void => {
+      this.moreMenu.hidden = true;
+      this.moreMenuBtn.setAttribute('aria-expanded', 'false');
+    };
+    this.moreMenuBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const willOpen = this.moreMenu.hidden;
+      this.moreMenu.hidden = !willOpen;
+      this.moreMenuBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    this.moreMenu.addEventListener('click', () => closeMoreMenu());
+    document.addEventListener('click', (ev) => {
+      if (!this.moreMenu.hidden && !this.moreMenu.contains(ev.target as Node) && ev.target !== this.moreMenuBtn) {
+        closeMoreMenu();
+      }
+    });
+
+    // Modo Caminar Inmersivo (sin cámara trasera)
+    this.walkBtn.addEventListener('click', () => void this.toggleWalkMode());
+    this.requireEl('#walk-exit-btn').addEventListener('click', () => this.exitWalkMode());
+    this.walkSoundBtn.addEventListener('click', () => {
+      const nextMuted = !this.walkSound.isMuted();
+      this.walkSound.setMuted(nextMuted);
+      this.walkSoundBtn.textContent = nextMuted ? '🔇' : '🔊';
+      this.walkSoundBtn.classList.toggle('is-active', !nextMuted);
+    });
+    this.walkHud.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+
+    // Botón ergonómico "Mantén para caminar" (sostener = caminata continua; toque corto = 1 zancada)
+    const startHoldForward = (ev: PointerEvent): void => {
+      ev.preventDefault();
+      this.walkHoldStartMs = performance.now();
+      this.walkHoldBtn.classList.add('is-walking');
+      this.walkHoldBtn.setPointerCapture(ev.pointerId);
+      this.walkLocomotion.setHoldDirection(1);
+      this.ensureWalkLoopRunning();
+    };
+    const stopHoldForward = (ev: PointerEvent): void => {
+      this.walkHoldBtn.classList.remove('is-walking');
+      if (this.walkHoldBtn.hasPointerCapture(ev.pointerId)) {
+        this.walkHoldBtn.releasePointerCapture(ev.pointerId);
+      }
+      this.walkLocomotion.setHoldDirection(0);
+      if (performance.now() - this.walkHoldStartMs < 210) {
+        this.walkLocomotion.addStepImpulse(1);
+        this.ensureWalkLoopRunning();
+      }
+    };
+    this.walkHoldBtn.addEventListener('pointerdown', startHoldForward);
+    this.walkHoldBtn.addEventListener('pointerup', stopHoldForward);
+    this.walkHoldBtn.addEventListener('pointercancel', stopHoldForward);
+
+    const startHoldBack = (ev: PointerEvent): void => {
+      ev.preventDefault();
+      this.walkBackStartMs = performance.now();
+      this.walkBackBtn.setPointerCapture(ev.pointerId);
+      this.walkLocomotion.setHoldDirection(-1);
+      this.ensureWalkLoopRunning();
+    };
+    const stopHoldBack = (ev: PointerEvent): void => {
+      if (this.walkBackBtn.hasPointerCapture(ev.pointerId)) {
+        this.walkBackBtn.releasePointerCapture(ev.pointerId);
+      }
+      this.walkLocomotion.setHoldDirection(0);
+      if (performance.now() - this.walkBackStartMs < 210) {
+        this.walkLocomotion.addStepImpulse(-1);
+        this.ensureWalkLoopRunning();
+      }
+    };
+    this.walkBackBtn.addEventListener('pointerdown', startHoldBack);
+    this.walkBackBtn.addEventListener('pointerup', stopHoldBack);
+    this.walkBackBtn.addEventListener('pointercancel', stopHoldBack);
+
     this.presentBtn.addEventListener('click', () => {
+      if (this.walkModeActive) this.exitWalkMode();
       this.bottomDrawer.unlockAudio();
       if (this.autoTour.isActive()) {
         this.autoTour.stop();
@@ -954,12 +1143,156 @@ class VisorDeBolsilloApp {
     this.vrBtn.addEventListener('click', () => void this.toggleWebXR());
   }
 
+  /**
+   * Caminata guiada al tocar un disco de piso (estilo Street View):
+   * orienta la mirada hacia la puerta, da una zancada con sonido de pisada y cruza con dolly blur.
+   */
+  private async walkThroughPortal(portal: import('@visor/shared').PortalLink): Promise<void> {
+    const targetYaw = Math.atan2(-portal.position.x, -portal.position.z);
+    const startYaw = this.yawRad;
+    const deltaYaw = Math.atan2(Math.sin(targetYaw - startYaw), Math.cos(targetYaw - startYaw));
+    const startDist = this.walkForwardDist;
+    const startFov = this.camera.fov;
+
+    this.walkSound.playFootstep(AmbientSoundEngine.surfaceForSpace(this.activeSpace.id));
+    this.vibrateStep(12);
+
+    await new Promise<void>((resolveGlide) => {
+      this.renderLoop.startTransition(
+        'portal-walk-approach',
+        260,
+        (t) => {
+          const eased = 1 - Math.pow(1 - t, 3);
+          this.yawRad = startYaw + deltaYaw * eased;
+          this.walkForwardDist = startDist + (3.2 - startDist) * eased;
+          this.walkBobY = Math.sin(t * Math.PI) * -0.18;
+          this.camera.fov = MathUtils.clamp(startFov - 6 * eased, 30, 82);
+          this.camera.updateProjectionMatrix();
+        },
+        resolveGlide
+      );
+    });
+
+    await this.navigateToSpace(portal.targetSpaceId, { walkDolly: true });
+    if (this.walkModeActive) {
+      this.walkLocomotion.resetForNewSpace();
+      this.walkSound.setMode(AmbientSoundEngine.ambientForSpace(this.activeSpace.id));
+      this.updateWalkRouteLabels();
+      this.walkProgressFill.style.transform = 'scaleX(0.03)';
+    }
+  }
+
+  /**
+   * Modo Caminar Inmersivo (Fase 1):
+   * Pantalla 100% dentro de la Casa del Moto Méndez SIN cámara trasera.
+   * Combina giroscopio 3D por cuaterniones, pasos físicos reales, botón táctil continuo
+   * y pisadas procedurales diferenciadas por superficie (piedra / madera).
+   */
+  private async toggleWalkMode(): Promise<void> {
+    if (this.walkModeActive) {
+      this.exitWalkMode();
+      return;
+    }
+
+    if (this.arModeActive) this.exitArMode();
+    if (this.autoTour.isActive()) this.autoTour.stop();
+
+    this.walkModeActive = true;
+    this.walkTransitionPending = false;
+    this.walkLocomotion.resetForNewSpace();
+    this.walkBtn.classList.add('is-active');
+    this.walkHud.hidden = false;
+    this.walkProgressFill.style.transform = 'scaleX(0.03)';
+    this.setPanelsHidden(true);
+    this.updateWalkRouteLabels();
+    this.setSensorBadge(this.walkBadgeGyro, '🧭 Giro...', 'neutral');
+    this.setSensorBadge(this.walkBadgeStep, '👣 Pasos...', 'neutral');
+
+    // Arranca paisaje sonoro sutil (desbloqueado por el clic del usuario)
+    this.walkSound.start(AmbientSoundEngine.ambientForSpace(this.activeSpace.id));
+    this.walkSoundBtn.textContent = this.walkSound.isMuted() ? '🔇' : '🔊';
+    this.walkSoundBtn.classList.toggle('is-active', !this.walkSound.isMuted());
+
+    // Permisos de giroscopio y acelerómetro EN PARALELO dentro del mismo toque (iOS Safari)
+    const [gyroOk, stepOk] = await Promise.all([
+      this.gyroController.enable(),
+      this.stepWalk.enable(),
+    ]);
+    if (!this.walkModeActive) return;
+
+    if (gyroOk) {
+      this.gyroBtn.classList.add('is-active');
+      this.setSensorBadge(this.walkBadgeGyro, '🧭 Giro listo', 'ok');
+    } else {
+      this.setSensorBadge(this.walkBadgeGyro, '🧭 Táctil', 'warn');
+    }
+
+    if (stepOk) {
+      this.setSensorBadge(this.walkBadgeStep, '👣 Camina', 'ok');
+    } else {
+      this.setSensorBadge(this.walkBadgeStep, '👣 Botón / ↑↓', 'warn');
+    }
+
+    this.renderLoop.markDirty('init');
+  }
+
+  private exitWalkMode(): void {
+    if (!this.walkModeActive) return;
+    this.walkModeActive = false;
+    this.walkTransitionPending = false;
+    this.walkLocomotion.stop();
+    this.walkSound.stop();
+    this.stepWalk.disable();
+    this.stepWalk.resetSteps();
+    this.gyroController.disable();
+    this.gyroBtn.classList.remove('is-active');
+    this.walkBtn.classList.remove('is-active');
+    this.walkHoldBtn.classList.remove('is-walking');
+    this.walkHud.hidden = true;
+    this.miniDock.hidden = !this.panelsHidden;
+
+    this.walkForwardDist = 0;
+    this.walkBobY = 0;
+    this.walkRollRad = 0;
+    this.camera.position.set(0, 0, 0);
+    this.syncResponsiveFov(this.activeSpace);
+    this.renderLoop.markDirty('glsl-transition');
+  }
+
+  private ensureWalkLoopRunning(): void {
+    if (!this.walkModeActive) return;
+    this.renderLoop.startInertia((dtSec) => {
+      if (!this.walkModeActive) return false;
+      const state = this.walkLocomotion.step(dtSec);
+      this.walkForwardDist = state.forwardDist;
+      this.walkBobY = state.bobY;
+      this.walkRollRad = state.rollRad;
+      this.camera.fov = MathUtils.clamp(this.baseFittedFov + state.fovDeltaDeg, 30, 82);
+      this.camera.updateProjectionMatrix();
+      this.walkProgressFill.style.transform = `scaleX(${Math.max(0.03, state.progress01).toFixed(3)})`;
+      return state.isMoving;
+    });
+  }
+
+  private updateWalkRouteLabels(): void {
+    this.walkRoomFrom.textContent = this.activeSpace.name;
+    const nextSpace = getSpaceById(this.tour, this.resolveNextWalkSpaceId());
+    this.walkRoomNext.textContent = nextSpace?.name ?? 'Siguiente sala';
+  }
+
+  private resolvePrevWalkSpaceId(): string {
+    const idx = this.tour.spaces.findIndex((s) => s.id === this.activeSpace.id);
+    const prevIdx = (idx - 1 + this.tour.spaces.length) % this.tour.spaces.length;
+    return this.tour.spaces[prevIdx]?.id ?? this.activeSpace.id;
+  }
+
   private async toggleArMode(): Promise<void> {
     if (this.arModeActive) {
       this.exitArMode();
       return;
     }
 
+    if (this.walkModeActive) this.exitWalkMode();
     if (this.autoTour.isActive()) {
       this.autoTour.stop();
     }
@@ -1085,6 +1418,7 @@ class VisorDeBolsilloApp {
     this.arBtn.classList.remove('is-active');
     this.arHud.hidden = true;
     this.arNoteEl.hidden = true;
+    this.miniDock.hidden = !this.panelsHidden;
 
     this.camera.position.set(0, 0, 0);
     this.syncResponsiveFov(this.activeSpace);
@@ -1168,7 +1502,7 @@ class VisorDeBolsilloApp {
       this.arStatusEl.textContent = `👣 Entrando a ${targetSpace?.name ?? 'la siguiente sala'}...`;
       this.animateWalkCamera(4.8, this.baseFittedFov - 14, true);
 
-      void this.navigateToSpace(targetId).then(() => {
+      void this.navigateToSpace(targetId, { walkDolly: true }).then(() => {
         if (this.arModeActive) {
           this.updateArStepDots(0);
           this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira y sigue caminando`;
@@ -1206,7 +1540,7 @@ class VisorDeBolsilloApp {
       const prevSpace = this.tour.spaces[prevIdx];
       if (prevSpace && prevSpace.id !== this.activeSpace.id) {
         this.arStatusEl.textContent = `↩ Volviendo a ${prevSpace.name}...`;
-        void this.navigateToSpace(prevSpace.id).then(() => {
+        void this.navigateToSpace(prevSpace.id, { walkDolly: true }).then(() => {
           if (this.arModeActive) {
             this.updateArStepDots(0);
             this.arStatusEl.textContent = `✦ Ahora en ${this.activeSpace.name} · Gira y camina`;

@@ -37,7 +37,11 @@ export interface PanoramaShaderUniforms {
   uRoomTransition: IUniform<number>;
   /** 0.0 = Nítido normal, 1.0 = Empuje óptico radial al cruzar puerta caminando */
   uMotionBlur: IUniform<number>;
-  /** Tiempo de shader (solo avanza durante ventanas activas; 0 FPS en reposo) */
+  /** 0.0 = Foto estática, 1.0 = Escena Viva (brisa en hojas/cielo, luz solar y velas) */
+  uLivingStrength: IUniform<number>;
+  /** 1.0 = Exterior (brisa + sol del valle), 0.0 = Interior (luz cálida de velas/faroles) */
+  uOutdoorWeight: IUniform<number>;
+  /** Tiempo de shader (avanza en transiciones y en modo Escena Viva 24 fps) */
   uTime: IUniform<number>;
   /** Opacidad del mundo 360° sobre la cámara AR (1.0 = opaco normal, <1.0 = fusión AR) */
   uArOpacity: IUniform<number>;
@@ -83,6 +87,8 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uEraMix;
   uniform float uRoomTransition;
   uniform float uMotionBlur;
+  uniform float uLivingStrength;
+  uniform float uOutdoorWeight;
   uniform float uTime;
   uniform float uArOpacity;
   uniform float uPortalRadius;
@@ -183,8 +189,50 @@ const FRAGMENT_SHADER = /* glsl */ `
     float zoom = 1.0 - (uRoomTransition * 0.05) - (uMotionBlur * 0.075);
     vec2 zoomedUv = (baseUv - 0.5) * zoom + 0.5;
     vec2 parallaxUv = applyDepthParallax(uDepthMap, zoomedUv, uParallaxOffset);
-
     vec3 currentCol = sampleSpace(uTexPresent, uTex1820, parallaxUv, uEraMix);
+
+    // Fase 3 · Escena Viva (brisa orgánica SOLO en follaje verde/cielo + luz del valle / velas)
+    if (uLivingStrength > 0.01 && uRoomTransition < 0.01) {
+      if (uOutdoorWeight > 0.1) {
+        float depthSample = texture2D(uDepthMap, parallaxUv).r;
+        float leafMask = smoothstep(0.025, 0.11, currentCol.g - max(currentCol.r, currentCol.b));
+        float skyMask =
+          smoothstep(0.56, 0.74, baseUv.y) *
+          smoothstep(0.28, 0.08, depthSample) *
+          smoothstep(-0.04, 0.08, currentCol.b - currentCol.r * 0.86);
+
+        float swayWeight = max(leafMask, skyMask * 0.55) * uLivingStrength * uOutdoorWeight;
+        if (swayWeight > 0.01) {
+          float leafWaveX =
+            sin(parallaxUv.x * 52.0 + uTime * 1.45) * cos(parallaxUv.y * 34.0 + uTime * 0.95);
+          float leafWaveY = sin(parallaxUv.x * 38.0 - uTime * 1.15);
+          vec2 breezeOffset = vec2(leafWaveX * 0.0017, leafWaveY * 0.0009) * leafMask
+                            + vec2(sin(uTime * 0.35 + parallaxUv.y * 6.0) * 0.0012, 0.0) * skyMask;
+          vec2 liveUv = clamp(parallaxUv + breezeOffset * uLivingStrength, 0.002, 0.998);
+          vec3 liveCol = sampleSpace(uTexPresent, uTex1820, liveUv, uEraMix);
+          currentCol = mix(currentCol, liveCol, clamp(swayWeight, 0.0, 1.0));
+        }
+
+        // Haces diagonales suaves de luz solar del valle de Tarija
+        float rayDiag = sin((baseUv.x * 5.2 + baseUv.y * 1.6) + sin(uTime * 0.32) * 0.35);
+        float sunBeam =
+          pow(max(0.0, rayDiag), 3.0) *
+          smoothstep(0.22, 0.92, baseUv.y) *
+          (0.84 + 0.16 * sin(uTime * 0.65));
+        vec3 sunTint = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.84, 0.56), uEraMix);
+        currentCol += sunTint * sunBeam * 0.045 * uLivingStrength * uOutdoorWeight;
+      }
+
+      // Respiración cálida de faroles/velas en interiores (Galería y Dormitorio)
+      float indoorWeight = 1.0 - uOutdoorWeight;
+      if (indoorWeight > 0.1) {
+        float flicker =
+          0.5 + 0.32 * sin(uTime * 3.7) + 0.18 * sin(uTime * 6.1 + 1.4);
+        float warmGlow = (0.016 + 0.036 * uEraMix) * flicker * uLivingStrength * indoorWeight;
+        float wallFalloff = smoothstep(0.95, 0.25, abs(baseUv.y - 0.48));
+        currentCol *= 1.0 + vec3(1.15, 0.88, 0.52) * warmGlow * wallFalloff;
+      }
+    }
 
     // Empuje óptico radial (Optical Dolly Motion-Blur) al atravesar una puerta caminando
     if (uMotionBlur > 0.005) {
@@ -291,6 +339,8 @@ export function createPanoramaShaderMaterial(): {
     uEraMix: { value: 0.0 },
     uRoomTransition: { value: 0.0 },
     uMotionBlur: { value: 0.0 },
+    uLivingStrength: { value: 1.0 },
+    uOutdoorWeight: { value: 1.0 },
     uTime: { value: 0.0 },
     uArOpacity: { value: 1.0 },
     uPortalRadius: { value: 2.0 },

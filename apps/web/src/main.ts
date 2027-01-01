@@ -30,6 +30,7 @@ import {
 } from './core/AutoTourController.js';
 import { CameraArController } from './core/CameraArController.js';
 import { GyroController } from './core/GyroController.js';
+import { LivingAtmosphereLayer } from './core/LivingAtmosphereLayer.js';
 import {
   createPanoramaGeometry,
   createPanoramaShaderMaterial,
@@ -59,6 +60,7 @@ class VisorDeBolsilloApp {
   private readonly scene: Scene;
   private readonly camera: PerspectiveCamera;
   private readonly panoramaMesh: Mesh;
+  private readonly livingAtmosphere: LivingAtmosphereLayer;
   private readonly renderLoop: RenderLoop;
   private readonly textureCache: TextureCache;
   private readonly shaderBundle = createPanoramaShaderMaterial();
@@ -78,6 +80,7 @@ class VisorDeBolsilloApp {
   private readonly cinematicPlayer: Cinematic1817Player;
   private deferredInstallPrompt: { prompt: () => Promise<void> } | null = null;
   private walkModeActive = false;
+  private livingSceneEnabled = true;
   private walkTransitionPending = false;
   private walkHoldStartMs = 0;
   private walkBackStartMs = 0;
@@ -118,6 +121,8 @@ class VisorDeBolsilloApp {
   private readonly walkBtn: HTMLButtonElement;
   private readonly moreMenuBtn: HTMLButtonElement;
   private readonly moreMenu: HTMLElement;
+  private readonly livingBtn: HTMLButtonElement;
+  private readonly livingBtnLabel: HTMLElement;
   private readonly walkHud: HTMLElement;
   private readonly walkRoomFrom: HTMLElement;
   private readonly walkRoomNext: HTMLElement;
@@ -178,6 +183,8 @@ class VisorDeBolsilloApp {
     this.walkBtn = this.requireEl<HTMLButtonElement>('#walk-btn');
     this.moreMenuBtn = this.requireEl<HTMLButtonElement>('#more-menu-btn');
     this.moreMenu = this.requireEl('#more-menu');
+    this.livingBtn = this.requireEl<HTMLButtonElement>('#living-btn');
+    this.livingBtnLabel = this.requireEl('#living-btn-label');
     this.walkHud = this.requireEl('#walk-hud');
     this.walkRoomFrom = this.requireEl('#walk-room-from');
     this.walkRoomNext = this.requireEl('#walk-room-next');
@@ -242,6 +249,7 @@ class VisorDeBolsilloApp {
     const initialGeom = createPanoramaGeometry(defaultSpace.projection);
     this.panoramaMesh = new Mesh(initialGeom, this.shaderBundle.material);
     this.scene.add(this.panoramaMesh);
+    this.livingAtmosphere = new LivingAtmosphereLayer(this.scene, window.devicePixelRatio || 1);
 
     this.textureCache = new TextureCache({
       maxAnisotropy: this.renderer.capabilities.getMaxAnisotropy(),
@@ -254,18 +262,27 @@ class VisorDeBolsilloApp {
       onGazeChange: (hotspot) => this.handleGazeFocusChange(hotspot),
     });
 
-    // 4. Motor On-Demand (0 FPS en reposo)
+    // 4. Motor On-Demand (0 FPS en reposo + modo Escena Viva eco 24 fps con auto-reposo)
     this.renderLoop = new RenderLoop({
       renderer: this.renderer,
       scene: this.scene,
       camera: this.camera,
-      onBeforeRender: () => {
+      onBeforeRender: (nowMs) => {
+        const elapsedSec = nowMs * 0.001;
+        const outdoor = this.isOutdoorSpace(this.activeSpace.id);
+        this.shaderBundle.uniforms.uTime.value = elapsedSec;
+        this.shaderBundle.uniforms.uOutdoorWeight.value = outdoor ? 1.0 : 0.0;
+        this.livingAtmosphere.update(elapsedSec, outdoor, this.shaderBundle.uniforms.uEraMix.value);
         this.applyCameraOrientation();
         this.hotspotLayer.updateProjection(this.camera, window.innerWidth, window.innerHeight);
       },
-      onTelemetry: ({ fps, isIdle }) => {
+      onTelemetry: ({ fps, isIdle, isLiving }) => {
         this.fpsPill.classList.toggle('is-active', !isIdle);
-        this.fpsText.textContent = isIdle ? '0 FPS · Reposo' : `${fps} FPS`;
+        this.fpsText.textContent = isIdle
+          ? '0 FPS · Reposo'
+          : isLiving
+            ? `${fps} FPS · Viva`
+            : `${fps} FPS`;
       },
     });
 
@@ -391,6 +408,9 @@ class VisorDeBolsilloApp {
       spaceCount: this.tour.spaces.length,
       onStart: () => {
         this.bottomDrawer.unlockAudio();
+        if (this.livingSceneEnabled) {
+          this.renderLoop.setLivingMode(true, { targetFps: 24, autoSleepMs: 14000 });
+        }
         this.renderLoop.markDirty('init');
       },
       onStartAutoTour: () => {
@@ -1034,6 +1054,7 @@ class VisorDeBolsilloApp {
       this.moreMenu.hidden = true;
       this.moreMenuBtn.setAttribute('aria-expanded', 'false');
     };
+    this.livingBtn.addEventListener('click', () => this.toggleLivingScene());
     this.moreMenuBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       const willOpen = this.moreMenu.hidden;
@@ -1250,6 +1271,28 @@ class VisorDeBolsilloApp {
     }
 
     this.renderLoop.markDirty('init');
+    if (this.livingSceneEnabled) {
+      this.renderLoop.setLivingMode(true, { targetFps: 24, autoSleepMs: 14000 });
+    }
+  }
+
+  private toggleLivingScene(): void {
+    this.livingSceneEnabled = !this.livingSceneEnabled;
+    this.shaderBundle.uniforms.uLivingStrength.value = this.livingSceneEnabled ? 1.0 : 0.0;
+    this.livingAtmosphere.setVisible(this.livingSceneEnabled);
+    this.livingBtn.classList.toggle('is-active', this.livingSceneEnabled);
+    this.livingBtnLabel.textContent = this.livingSceneEnabled
+      ? 'Escena Viva: ON'
+      : 'Escena Viva: OFF';
+    this.renderLoop.setLivingMode(this.livingSceneEnabled, {
+      targetFps: 24,
+      autoSleepMs: 14000,
+    });
+    this.renderLoop.markDirty('glsl-transition');
+  }
+
+  private isOutdoorSpace(spaceId: string): boolean {
+    return spaceId !== 'galeria-reliquias' && spaceId !== 'dormitorio-historico';
   }
 
   private exitWalkMode(): void {

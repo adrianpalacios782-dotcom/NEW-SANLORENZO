@@ -102,4 +102,47 @@ describe('@visor/web — RenderLoop (Patrón On-Demand / 0 FPS en reposo)', () =
 
     loop.dispose();
   });
+
+  it('ejecuta Escena Viva eco a 24 fps y vuelve automáticamente a 0 FPS tras inactividad', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const renderSpy = vi.fn();
+    const telemetryEvents: Array<{ fps: number; isIdle: boolean; isLiving: boolean }> = [];
+    const mockRenderer = {
+      render: renderSpy,
+      xr: { isPresenting: false },
+      setAnimationLoop: vi.fn(),
+    } as unknown as THREE.WebGLRenderer;
+
+    const loop = new RenderLoop({
+      renderer: mockRenderer,
+      scene: {} as THREE.Scene,
+      camera: {} as THREE.PerspectiveCamera,
+      onTelemetry: (t) => telemetryEvents.push({ fps: t.fps, isIdle: t.isIdle, isLiving: t.isLiving }),
+    });
+
+    const t0 = performance.now();
+    loop.setLivingMode(true, { targetFps: 24, autoSleepMs: 500 });
+    expect(rafQueue).toHaveLength(1);
+
+    // Frame 1 dentro de la ventana viva -> programa temporizador a ~42 ms (no RAF inmediato)
+    rafQueue.shift()?.(t0 + 42);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(rafQueue).toHaveLength(0);
+    expect(telemetryEvents.at(-1)?.isLiving).toBe(true);
+
+    // Al avanzar 45 ms dispara el siguiente frame vivo
+    vi.advanceTimersByTime(45);
+    expect(rafQueue).toHaveLength(1);
+
+    // Al superar autoSleepMs (500 ms), deja de programar frames y entra en 0 FPS · Reposo
+    rafQueue.shift()?.(t0 + 600);
+    expect(rafQueue).toHaveLength(0);
+    vi.advanceTimersByTime(220);
+    expect(rafQueue).toHaveLength(0);
+    expect(telemetryEvents.at(-1)?.isIdle).toBe(true);
+    expect(telemetryEvents.at(-1)?.fps).toBe(0);
+
+    loop.dispose();
+    vi.useRealTimers();
+  });
 });

@@ -9,11 +9,13 @@ export type DirtyReason =
   | 'resize'
   | 'texture-ready'
   | 'visibility'
+  | 'living'
   | 'xr';
 
 export interface RenderTelemetry {
   fps: number;
   isIdle: boolean;
+  isLiving: boolean;
   totalFrames: number;
   lastReason: DirtyReason;
 }
@@ -57,6 +59,11 @@ export class RenderLoop {
 
   private rafId: number | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private livingTimer: ReturnType<typeof setTimeout> | null = null;
+  private livingEnabled = false;
+  private livingIntervalMs = 42; // ~24 FPS cinematográfico (eco-batería móvil)
+  private livingAutoSleepMs = 14000;
+  private lastActivityMs = 0;
   private dirty = false;
   private lastReason: DirtyReason = 'init';
   private totalFrames = 0;
@@ -83,6 +90,9 @@ export class RenderLoop {
    */
   public markDirty(reason: DirtyReason): void {
     if (this.disposed || document.hidden) return;
+    if (reason !== 'living') {
+      this.lastActivityMs = performance.now();
+    }
     this.dirty = true;
     this.lastReason = reason;
 
@@ -90,6 +100,36 @@ export class RenderLoop {
     if (this.rafId === null) {
       this.rafId = requestAnimationFrame(this.tick);
     }
+  }
+
+  /**
+   * Activa el modo «Escena Viva» acotado (~24 fps eco-batería) con auto-reposo
+   * garantizado a 0 FPS tras `autoSleepMs` sin interacción del visitante.
+   */
+  public setLivingMode(
+    enabled: boolean,
+    options: { targetFps?: number; autoSleepMs?: number } = {}
+  ): void {
+    this.livingEnabled = enabled;
+    if (options.targetFps !== undefined) {
+      this.livingIntervalMs = Math.max(20, Math.round(1000 / Math.max(1, options.targetFps)));
+    }
+    if (options.autoSleepMs !== undefined) {
+      this.livingAutoSleepMs = Math.max(500, options.autoSleepMs);
+    }
+
+    this.clearLivingTimer();
+    if (enabled && !this.disposed && !document.hidden) {
+      this.lastActivityMs = performance.now();
+      this.markDirty('living');
+    } else if (!enabled && this.rafId === null && !this.disposed) {
+      this.currentFps = 0;
+      this.emitTelemetry(true, false);
+    }
+  }
+
+  public isLivingModeEnabled(): boolean {
+    return this.livingEnabled;
   }
 
   /**
@@ -163,9 +203,17 @@ export class RenderLoop {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    this.clearLivingTimer();
     this.transitions.clear();
     this.inertiaStep = null;
     this.renderer.setAnimationLoop(null);
+  }
+
+  private clearLivingTimer(): void {
+    if (this.livingTimer !== null) {
+      clearTimeout(this.livingTimer);
+      this.livingTimer = null;
+    }
   }
 
   private readonly handleVisibilityChange = (): void => {
@@ -174,7 +222,8 @@ export class RenderLoop {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
       }
-      this.emitTelemetry(true);
+      this.clearLivingTimer();
+      this.emitTelemetry(true, false);
     } else {
       this.markDirty('visibility');
     }
@@ -226,33 +275,54 @@ export class RenderLoop {
     }
 
     // 3. Renderizar SOLO si hay estado sucio
+    const isLivingTick = this.lastReason === 'living' && !needsAnotherFrame;
     if (this.dirty) {
       this.dirty = false;
       this.onBeforeRender?.(nowMs);
       this.renderer.render(this.scene, this.camera);
       this.totalFrames += 1;
-      this.emitTelemetry(false);
+      this.emitTelemetry(false, isLivingTick);
     }
 
     if (needsAnotherFrame) {
+      this.clearLivingTimer();
       this.rafId = requestAnimationFrame(this.tick);
+    } else if (
+      this.livingEnabled &&
+      !this.renderer.xr.isPresenting &&
+      nowMs - this.lastActivityMs < this.livingAutoSleepMs
+    ) {
+      // Cadencia eco-batería (~24 fps) mediante temporizador discreto sin girar RAF a 60–120 Hz
+      if (this.idleTimer !== null) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      this.clearLivingTimer();
+      this.livingTimer = setTimeout(() => {
+        this.livingTimer = null;
+        if (!this.disposed && !document.hidden && this.livingEnabled) {
+          this.markDirty('living');
+        }
+      }, this.livingIntervalMs);
     } else {
+      this.clearLivingTimer();
       // Agenda marca de telemetría "0 FPS · Reposo" si no llegan nuevos eventos en 180 ms
       if (this.idleTimer !== null) clearTimeout(this.idleTimer);
       this.idleTimer = setTimeout(() => {
-        if (this.rafId === null && !this.disposed) {
+        if (this.rafId === null && this.livingTimer === null && !this.disposed) {
           this.currentFps = 0;
           this.lastFrameMs = 0;
-          this.emitTelemetry(true);
+          this.emitTelemetry(true, false);
         }
       }, 180);
     }
   };
 
-  private emitTelemetry(isIdle: boolean): void {
+  private emitTelemetry(isIdle: boolean, isLiving = false): void {
     this.onTelemetry?.({
-      fps: isIdle ? 0 : this.currentFps,
+      fps: isIdle ? 0 : isLiving ? Math.round(1000 / this.livingIntervalMs) : this.currentFps,
       isIdle,
+      isLiving: !isIdle && isLiving,
       totalFrames: this.totalFrames,
       lastReason: this.lastReason,
     });

@@ -19,6 +19,7 @@ import { Cinematic1817Player } from './components/Cinematic1817Player.js';
 import { DemoShowcaseModal } from './components/DemoShowcaseModal.js';
 import { HotspotLayer } from './components/HotspotLayer.js';
 import { IntroCover } from './components/IntroCover.js';
+import { MiniRadarMap } from './components/MiniRadarMap.js';
 import { PassportModal } from './components/PassportModal.js';
 import { PresentationHud } from './components/PresentationHud.js';
 import { TimeSlider } from './components/TimeSlider.js';
@@ -70,6 +71,7 @@ class VisorDeBolsilloApp {
   private readonly passportModal: PassportModal;
   private readonly demoShowcaseModal: DemoShowcaseModal;
   private readonly introCover: IntroCover;
+  private readonly miniRadar: MiniRadarMap;
   private readonly gyroController: GyroController;
   private readonly cameraAr: CameraArController;
   private readonly stepWalk: StepWalkDetector;
@@ -339,6 +341,12 @@ class VisorDeBolsilloApp {
       onOpenEcosystem: () => this.demoShowcaseModal.open('network'),
     });
 
+    this.miniRadar = new MiniRadarMap(appRoot, this.tour.spaces, {
+      onOpenFullMap: () => this.openSpacesModal(),
+    });
+    this.miniRadar.setSpace(this.activeSpace.id, this.visitedSpaces);
+    this.miniRadar.setVisible(false);
+
     this.presentationHud = new PresentationHud(appRoot, this.tour.spaces, {
       onPrev: () => void this.autoTour.prevChapter(),
       onTogglePause: () => this.autoTour.togglePause(),
@@ -408,6 +416,7 @@ class VisorDeBolsilloApp {
       spaceCount: this.tour.spaces.length,
       onStart: () => {
         this.bottomDrawer.unlockAudio();
+        this.miniRadar.setVisible(true);
         if (this.livingSceneEnabled) {
           this.renderLoop.setLivingMode(true, { targetFps: 24, autoSleepMs: 14000 });
         }
@@ -648,6 +657,7 @@ class VisorDeBolsilloApp {
             ]);
 
             this.applyInitialCamera(nextSpace);
+            this.miniRadar.setSpace(nextSpace.id, this.visitedSpaces);
             this.hotspotLayer.setSpaceData(nextSpace.hotspots, nextSpace.portals, this.activePeriod);
             this.bottomDrawer.setSpace(nextSpace, this.activePeriod);
             this.updateTopModeLabel();
@@ -817,6 +827,7 @@ class VisorDeBolsilloApp {
     this.camera.rotation.x = this.pitchRad;
     this.camera.rotation.z = this.walkRollRad;
     this.camera.updateMatrixWorld();
+    this.miniRadar?.updateOrientation(this.yawRad);
   }
 
   private updateTopModeLabel(): void {
@@ -838,8 +849,11 @@ class VisorDeBolsilloApp {
       // Restaura el estado previo de los paneles normales
       this.bottomStack.hidden = this.panelsHidden;
       this.miniDock.hidden = !this.panelsHidden;
+      this.miniRadar.setVisible(true);
       return;
     }
+
+    this.miniRadar.setVisible(false);
 
     if (snapshot.status === 'asking') {
       // Muestra el cajón de Mariana enfocado en la pieza destacada sin salir del tour
@@ -1712,11 +1726,13 @@ class VisorDeBolsilloApp {
 
       this.hotspotLayer.setImmersive(true);
       this.bottomDrawer.setHiddenForVR(true);
+      this.miniRadar.setVisible(false);
       this.renderLoop.setXRPresenting(true);
 
       session.addEventListener('end', () => {
         this.hotspotLayer.setImmersive(false);
         this.bottomDrawer.setHiddenForVR(false);
+        this.miniRadar.setVisible(true);
         this.renderLoop.setXRPresenting(false);
       });
 

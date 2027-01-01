@@ -2514,6 +2514,74 @@ body {
   cursor: pointer;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Mini-Radar Espacial en Vivo (Fase 4)                                       */
+/* -------------------------------------------------------------------------- */
+
+.mini-radar {
+  position: absolute;
+  top: calc(56px + var(--safe-top));
+  left: 12px;
+  z-index: 18;
+  width: 84px;
+  height: 76px;
+  padding: 4px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 150ms ease, border-color 150ms ease, opacity 180ms ease;
+}
+
+.mini-radar[hidden] {
+  display: none;
+}
+
+.mini-radar:active {
+  transform: scale(0.95);
+}
+
+.mini-radar__svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.mini-radar__house {
+  fill: rgba(200, 155, 84, 0.06);
+  stroke: rgba(200, 155, 84, 0.28);
+  stroke-width: 1.2;
+}
+
+.mini-radar__link {
+  stroke: rgba(247, 243, 236, 0.22);
+  stroke-width: 1.4;
+  stroke-dasharray: 2.2 2;
+}
+
+.mini-radar__node {
+  fill: rgba(247, 243, 236, 0.34);
+  transition: fill 180ms ease;
+}
+
+.mini-radar__node.is-visited {
+  fill: rgba(200, 155, 84, 0.72);
+}
+
+.mini-radar__node.is-active {
+  fill: #fff3d6;
+}
+
+.mini-radar__cone {
+  fill: rgba(218, 170, 92, 0.38);
+}
+
+.mini-radar__player {
+  fill: var(--bronze);
+  stroke: #fff3d6;
+  stroke-width: 1.4;
+}
+
 
 
 

@@ -45,7 +45,7 @@ export type CameraOrientation = z.infer<typeof CameraOrientationSchema>;
 
 /** Proyección geométrica exacta para evitar distorsión en panorámicas cilíndricas o fotos */
 export const PanoramaProjectionSchema = z.object({
-  type: z.enum(['cylindrical', 'equirectangular']).default('cylindrical'),
+  type: z.enum(['cylindrical', 'equirectangular', 'gaussian-splat']).default('cylindrical'),
   /** Campo de visión horizontal real cubierto por la imagen (grados) */
   hfovDeg: z.number().min(40).max(360).default(180),
   /** Relación ancho / alto real de la panorámica (ej. 2048 / 832 = 2.46) */

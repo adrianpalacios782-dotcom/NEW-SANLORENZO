@@ -146,7 +146,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       float rnd = hash21(grid);
       if (rnd > 0.988) {
         vec2 cellUv = fract(uv * vec2(74.0, 36.0)) - 0.5;
-        float glow = smoothstep(0.28, 0.0, length(cellUv));
+        float glow = 1.0 - smoothstep(0.0, 0.28, length(cellUv));
         blended += vec3(0.96, 0.78, 0.42) * glow * era * 0.45;
       }
     }
@@ -198,7 +198,7 @@ const FRAGMENT_SHADER = /* glsl */ `
         float leafMask = smoothstep(0.025, 0.11, currentCol.g - max(currentCol.r, currentCol.b));
         float skyMask =
           smoothstep(0.56, 0.74, baseUv.y) *
-          smoothstep(0.28, 0.08, depthSample) *
+          (1.0 - smoothstep(0.08, 0.28, depthSample)) *
           smoothstep(-0.04, 0.08, currentCol.b - currentCol.r * 0.86);
 
         float swayWeight = max(leafMask, skyMask * 0.55) * uLivingStrength * uOutdoorWeight;
@@ -213,10 +213,10 @@ const FRAGMENT_SHADER = /* glsl */ `
           currentCol = mix(currentCol, liveCol, clamp(swayWeight, 0.0, 1.0));
         }
 
-        // Haces diagonales suaves de luz solar del valle de Tarija
-        float rayDiag = sin((baseUv.x * 5.2 + baseUv.y * 1.6) + sin(uTime * 0.32) * 0.35);
+        // Haces diagonales suaves de luz solar del valle de Tarija (sin pow(0.0) para evitar NaN en GLSL ES)
+        float rayDiag = max(0.0, sin((baseUv.x * 5.2 + baseUv.y * 1.6) + sin(uTime * 0.32) * 0.35));
         float sunBeam =
-          pow(max(0.0, rayDiag), 3.0) *
+          (rayDiag * rayDiag * rayDiag) *
           smoothstep(0.22, 0.92, baseUv.y) *
           (0.84 + 0.16 * sin(uTime * 0.65));
         vec3 sunTint = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.84, 0.56), uEraMix);
@@ -229,7 +229,7 @@ const FRAGMENT_SHADER = /* glsl */ `
         float flicker =
           0.5 + 0.32 * sin(uTime * 3.7) + 0.18 * sin(uTime * 6.1 + 1.4);
         float warmGlow = (0.016 + 0.036 * uEraMix) * flicker * uLivingStrength * indoorWeight;
-        float wallFalloff = smoothstep(0.95, 0.25, abs(baseUv.y - 0.48));
+        float wallFalloff = 1.0 - smoothstep(0.25, 0.95, abs(baseUv.y - 0.48));
         currentCol *= 1.0 + vec3(1.15, 0.88, 0.52) * warmGlow * wallFalloff;
       }
     }
@@ -254,7 +254,7 @@ const FRAGMENT_SHADER = /* glsl */ `
       currentCol = mix(currentCol, nextCol, smoothstep(0.0, 1.0, uRoomTransition));
     }
 
-    float polarVignette = smoothstep(0.0, 0.09, vUv.y) * smoothstep(1.0, 0.91, vUv.y);
+    float polarVignette = smoothstep(0.0, 0.09, vUv.y) * (1.0 - smoothstep(0.91, 1.0, vUv.y));
     currentCol *= mix(0.9, 1.0, polarVignette);
 
     float alpha = uArOpacity;

@@ -46,7 +46,7 @@ const VERTEX_SHADER = /* glsl */ `
 
     // Parpadeo suave natural (motas cruzando haces de sol o luz de velas)
     float twinkle = 0.55 + 0.45 * sin(uTime * (0.9 + aSeed.x * 1.4) + aSeed.y * 12.0);
-    vAlpha = twinkle * mix(0.36, 0.62, uEraMix) * smoothstep(15.0, 6.0, dist);
+    vAlpha = twinkle * mix(0.36, 0.62, uEraMix) * (1.0 - smoothstep(6.0, 15.0, dist));
     vWarmth = clamp(uEraMix * 0.7 + aSeed.z * 0.35, 0.0, 1.0);
   }
 `;
@@ -62,7 +62,7 @@ const FRAGMENT_SHADER = /* glsl */ `
 
   void main() {
     float d = length(gl_PointCoord - vec2(0.5));
-    float soft = smoothstep(0.5, 0.06, d);
+    float soft = 1.0 - smoothstep(0.06, 0.5, d);
     if (soft < 0.01) discard;
 
     vec3 col = mix(uColorDay, uColor1820, vWarmth);

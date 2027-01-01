@@ -2,6 +2,7 @@ import {
   ClampToEdgeWrapping,
   LinearFilter,
   LinearMipmapLinearFilter,
+  NoColorSpace,
   SRGBColorSpace,
   Texture,
 } from 'three';
@@ -39,6 +40,8 @@ export interface TextureCacheStats {
  */
 export class TextureCache {
   private readonly cache = new Map<string, CachedTextureEntry>();
+  private readonly depthCache = new Map<string, { texture: Texture; bitmap: ImageBitmap }>();
+  private readonly depthInFlight = new Map<string, Promise<Texture | null>>();
   private readonly inFlight = new Map<string, Promise<Texture>>();
   private readonly pinnedKeys = new Set<string>();
   private readonly maxEntries: number;
@@ -129,6 +132,48 @@ export class TextureCache {
   }
 
   /**
+   * Carga y cachea el mapa de profundidad 2.5D ligero (<= 10 KB típicos) de una sala.
+   * Usa `NoColorSpace` (lineal) y el mismo `flipY` que la panorámica para alineación exacta.
+   */
+  public async getDepthMap(space: Space, signal?: AbortSignal): Promise<Texture | null> {
+    const url = space.depthMapUrl;
+    if (!url) return null;
+
+    const cached = this.depthCache.get(url);
+    if (cached) return cached.texture;
+
+    const pending = this.depthInFlight.get(url);
+    if (pending) return pending;
+
+    const task = this.fetchWebPBitmap(url, signal)
+      .then((bitmap) => {
+        if (!bitmap) return null;
+        if (signal?.aborted) {
+          bitmap.close();
+          return null;
+        }
+        const tex = new Texture(bitmap);
+        tex.flipY = false;
+        tex.colorSpace = NoColorSpace;
+        tex.wrapS = ClampToEdgeWrapping;
+        tex.wrapT = ClampToEdgeWrapping;
+        tex.generateMipmaps = false;
+        tex.minFilter = LinearFilter;
+        tex.magFilter = LinearFilter;
+        tex.needsUpdate = true;
+        this.depthCache.set(url, { texture: tex, bitmap });
+        return tex;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.depthInFlight.delete(url);
+      });
+
+    this.depthInFlight.set(url, task);
+    return task;
+  }
+
+  /**
    * Precarga en segundo plano las 1–2 salas adyacentes usando tiempo ocioso del navegador.
    * Cancela precargas obsoletas cuando el usuario cambia rápidamente de ambiente.
    */
@@ -146,7 +191,10 @@ export class TextureCache {
           const key = TextureCache.resolveTextureKey(space, period);
           if (this.cache.has(key) || this.inFlight.has(key)) continue;
           try {
-            await this.loadAndDecode(space, period, '1024', controller.signal);
+            await Promise.all([
+              this.loadAndDecode(space, period, '1024', controller.signal),
+              this.getDepthMap(space, controller.signal),
+            ]);
           } catch {
             // Fallos de precarga especulativa nunca rompen la experiencia activa
           }
@@ -168,7 +216,13 @@ export class TextureCache {
       entry.texture.dispose();
       entry.bitmap.close();
     }
+    for (const depthEntry of this.depthCache.values()) {
+      depthEntry.texture.dispose();
+      depthEntry.bitmap.close();
+    }
     this.cache.clear();
+    this.depthCache.clear();
+    this.depthInFlight.clear();
     this.inFlight.clear();
     this.pinnedKeys.clear();
   }

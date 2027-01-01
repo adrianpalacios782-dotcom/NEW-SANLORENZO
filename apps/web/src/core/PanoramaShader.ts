@@ -2,9 +2,11 @@ import {
   BackSide,
   CylinderGeometry,
   DataTexture,
+  NoColorSpace,
   ShaderMaterial,
   SphereGeometry,
   Vector2,
+  Vector3,
   type BufferGeometry,
   type IUniform,
   type Texture,
@@ -17,6 +19,14 @@ export interface PanoramaShaderUniforms {
   uTex1820: IUniform<Texture>;
   uTexNextPresent: IUniform<Texture>;
   uTexNext1820: IUniform<Texture>;
+  /** Mapa de profundidad 2.5D de la sala activa (0 = fondo, 1 = primer plano cercano) */
+  uDepthMap: IUniform<Texture>;
+  /** Mapa de profundidad 2.5D de la sala destino durante transiciones */
+  uNextDepthMap: IUniform<Texture>;
+  /** Desplazamiento 3D de paralaje (x = lateral, y = vertical, z = avance caminando 0..1) */
+  uParallaxOffset: IUniform<Vector3>;
+  /** Intensidad del efecto Relief Parallax 2.5D (0 = plano, ~0.028 = relieve realista) */
+  uDepthStrength: IUniform<number>;
   /** 1.0 / vec2(width, height) de la textura activa para Contrast-Adaptive Sharpening */
   uTexelSize: IUniform<Vector2>;
   /** Intensidad de nitidez adaptativa (0.0 .. 0.5) */
@@ -64,6 +74,10 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uTex1820;
   uniform sampler2D uTexNextPresent;
   uniform sampler2D uTexNext1820;
+  uniform sampler2D uDepthMap;
+  uniform sampler2D uNextDepthMap;
+  uniform vec3 uParallaxOffset;
+  uniform float uDepthStrength;
   uniform vec2 uTexelSize;
   uniform float uSharpness;
   uniform float uEraMix;
@@ -134,26 +148,61 @@ const FRAGMENT_SHADER = /* glsl */ `
     return blended;
   }
 
+  /**
+   * Relief Parallax 2.5D en 3 iteraciones suaves:
+   * - offset.xy (inclinación/arrastre/cabeza) desplaza columnas, balcón y muebles
+   *   en dirección opuesta a las paredes del fondo.
+   * - offset.z (avance caminando 0..1) expande el primer plano hacia afuera mucho
+   *   más rápido que el fondo/cielo, generando sensación física de atravesar el espacio.
+   */
+  vec2 applyDepthParallax(sampler2D depthTex, vec2 uv, vec3 offset) {
+    float mag = abs(offset.x) + abs(offset.y) + abs(offset.z);
+    if (mag < 0.0005 || uDepthStrength <= 0.0001) return uv;
+
+    vec2 fromCenter = uv - 0.5;
+    vec2 lateralShift = vec2(offset.x, offset.y) * uDepthStrength;
+    vec2 forwardShift = fromCenter * (offset.z * uDepthStrength * 2.45);
+
+    vec2 pUv = uv;
+    float d1 = texture2D(depthTex, pUv).r;
+    vec2 delta1 = lateralShift * (d1 - 0.35) - forwardShift * d1;
+    pUv = clamp(uv + delta1 * 0.45, 0.002, 0.998);
+
+    float d2 = mix(d1, texture2D(depthTex, pUv).r, 0.6);
+    vec2 delta2 = lateralShift * (d2 - 0.35) - forwardShift * d2;
+    pUv = clamp(uv + delta2 * 0.80, 0.002, 0.998);
+
+    float d3 = mix(d2, texture2D(depthTex, pUv).r, 0.55);
+    vec2 delta3 = lateralShift * (d3 - 0.35) - forwardShift * d3;
+    return clamp(uv + delta3, 0.002, 0.998);
+  }
+
   void main() {
     vec2 baseUv = vec2(1.0 - vUv.x, vUv.y);
 
     float zoom = 1.0 - (uRoomTransition * 0.05) - (uMotionBlur * 0.075);
     vec2 zoomedUv = (baseUv - 0.5) * zoom + 0.5;
+    vec2 parallaxUv = applyDepthParallax(uDepthMap, zoomedUv, uParallaxOffset);
 
-    vec3 currentCol = sampleSpace(uTexPresent, uTex1820, zoomedUv, uEraMix);
+    vec3 currentCol = sampleSpace(uTexPresent, uTex1820, parallaxUv, uEraMix);
 
     // Empuje óptico radial (Optical Dolly Motion-Blur) al atravesar una puerta caminando
     if (uMotionBlur > 0.005) {
       vec2 radialDir = (baseUv - 0.5) * uMotionBlur * 0.028;
-      vec3 tap1 = sampleSpace(uTexPresent, uTex1820, clamp(zoomedUv - radialDir, 0.002, 0.998), uEraMix);
-      vec3 tap2 = sampleSpace(uTexPresent, uTex1820, clamp(zoomedUv - radialDir * 2.0, 0.002, 0.998), uEraMix);
+      vec3 tap1 = sampleSpace(uTexPresent, uTex1820, clamp(parallaxUv - radialDir, 0.002, 0.998), uEraMix);
+      vec3 tap2 = sampleSpace(uTexPresent, uTex1820, clamp(parallaxUv - radialDir * 2.0, 0.002, 0.998), uEraMix);
       currentCol = (currentCol * 0.46 + tap1 * 0.34 + tap2 * 0.20) + vec3(0.05, 0.038, 0.02) * uMotionBlur;
     }
 
     if (uRoomTransition > 0.001) {
       float nextZoom = 1.0 + (1.0 - uRoomTransition) * uMotionBlur * 0.04;
       vec2 nextUv = clamp((baseUv - 0.5) * nextZoom + 0.5, 0.002, 0.998);
-      vec3 nextCol = sampleSpace(uTexNextPresent, uTexNext1820, nextUv, uEraMix);
+      vec2 nextParallaxUv = applyDepthParallax(
+        uNextDepthMap,
+        nextUv,
+        vec3(uParallaxOffset.xy * 0.4, (1.0 - uRoomTransition) * -0.25)
+      );
+      vec3 nextCol = sampleSpace(uTexNextPresent, uTexNext1820, nextParallaxUv, uEraMix);
       currentCol = mix(currentCol, nextCol, smoothstep(0.0, 1.0, uRoomTransition));
     }
 
@@ -190,6 +239,14 @@ function createPlaceholderTexture(): DataTexture {
   return tex;
 }
 
+function createFlatDepthTexture(): DataTexture {
+  const data = new Uint8Array([90, 90, 90, 255]);
+  const tex = new DataTexture(data, 1, 1);
+  tex.colorSpace = NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createPanoramaGeometry(projection: PanoramaProjection): BufferGeometry {
   if (projection.type === 'equirectangular') {
     return new SphereGeometry(projection.radius, 64, 40);
@@ -215,14 +272,20 @@ export function createPanoramaGeometry(projection: PanoramaProjection): BufferGe
 export function createPanoramaShaderMaterial(): {
   material: ShaderMaterial;
   uniforms: PanoramaShaderUniforms;
+  flatDepthTexture: DataTexture;
   disposePlaceholder: () => void;
 } {
   const placeholder = createPlaceholderTexture();
+  const flatDepthTexture = createFlatDepthTexture();
   const uniforms: PanoramaShaderUniforms = {
     uTexPresent: { value: placeholder },
     uTex1820: { value: placeholder },
     uTexNextPresent: { value: placeholder },
     uTexNext1820: { value: placeholder },
+    uDepthMap: { value: flatDepthTexture },
+    uNextDepthMap: { value: flatDepthTexture },
+    uParallaxOffset: { value: new Vector3(0, 0, 0) },
+    uDepthStrength: { value: 0.028 },
     uTexelSize: { value: new Vector2(1 / 2048, 1 / 1024) },
     uSharpness: { value: 0.32 },
     uEraMix: { value: 0.0 },
@@ -246,6 +309,10 @@ export function createPanoramaShaderMaterial(): {
   return {
     material,
     uniforms,
-    disposePlaceholder: () => placeholder.dispose(),
+    flatDepthTexture,
+    disposePlaceholder: () => {
+      placeholder.dispose();
+      flatDepthTexture.dispose();
+    },
   };
 }

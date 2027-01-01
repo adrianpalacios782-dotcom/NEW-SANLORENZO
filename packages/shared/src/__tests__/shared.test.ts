@@ -8,10 +8,13 @@ import {
 } from '../index.js';
 
 describe('@visor/shared — TourSchema & Single Source of Truth', () => {
-  it('valida las 6 salas activas y las 4 escenas cinemáticas 1817–1820', () => {
+  it('valida las 6 salas activas, sus mapas de profundidad 2.5D y las 4 escenas cinemáticas 1817–1820', () => {
     const parsed = TourSchema.safeParse(CASA_MOTO_MENDEZ_TOUR);
     expect(parsed.success).toBe(true);
     expect(CASA_MOTO_MENDEZ_TOUR.spaces).toHaveLength(6);
+    expect(CASA_MOTO_MENDEZ_TOUR.spaces.every((s) => s.depthMapUrl?.startsWith('/assets/depth/'))).toBe(
+      true
+    );
     expect(MOTO_MENDEZ_CINEMATIC_SCENES).toHaveLength(4);
   });
 

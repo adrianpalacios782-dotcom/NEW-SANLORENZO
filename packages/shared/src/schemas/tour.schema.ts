@@ -210,6 +210,8 @@ export const SpaceSchema = z.object({
     present: PanoramaVariantSchema,
     '1820': PanoramaVariantSchema,
   }),
+  /** Mapa de profundidad 2.5D (escala de grises WebP <= 80 KB) para Relief Parallax GLSL */
+  depthMapUrl: z.string().regex(WEBP_PATH_RE).optional(),
   /** Salas vecinas para precarga predictiva con createImageBitmap() */
   adjacentSpaceIds: z.array(SpaceIdSchema),
   initialCamera: CameraOrientationSchema,

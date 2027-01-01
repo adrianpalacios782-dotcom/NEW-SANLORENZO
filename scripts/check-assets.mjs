@@ -18,6 +18,7 @@ const MB = 1024 * KB;
 const BUDGETS = {
   panoramasMobile: 350 * KB,
   panoramasDesktop: 1 * MB,
+  depth: 80 * KB,
   cinema: 260 * KB,
   hotspots: 120 * KB,
   audio: 700 * KB,
@@ -52,6 +53,7 @@ async function walk(dir) {
 function resolveBudget(relPath) {
   const normalized = relPath.replace(/\\/g, '/');
   if (normalized.startsWith('models/')) return { label: 'Avatar 3D GLB', limit: BUDGETS.models };
+  if (normalized.startsWith('depth/')) return { label: 'Mapa Profundidad 2.5D', limit: BUDGETS.depth };
   if (normalized.startsWith('audio/')) return { label: 'Audio Narración', limit: BUDGETS.audio };
   if (normalized.startsWith('images/cinema/')) {
     return { label: 'Escena Cinemática 1817', limit: BUDGETS.cinema };

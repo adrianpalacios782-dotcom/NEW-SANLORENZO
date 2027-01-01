@@ -497,17 +497,19 @@ class VisorDeBolsilloApp {
       this.renderLoop.markDirty('texture-ready');
     };
 
-    const [texPresent, tex1820] = await Promise.all([
+    const [texPresent, tex1820, depthTex] = await Promise.all([
       this.textureCache.getPanorama(space, 'present', {
         onUpgradeReady: (hd) => applyHdUpgrade('present', hd),
       }),
       this.textureCache.getPanorama(space, '1820', {
         onUpgradeReady: (hd) => applyHdUpgrade('1820', hd),
       }),
+      this.textureCache.getDepthMap(space),
     ]);
 
     this.shaderBundle.uniforms.uTexPresent.value = texPresent;
     this.shaderBundle.uniforms.uTex1820.value = tex1820;
+    this.shaderBundle.uniforms.uDepthMap.value = depthTex ?? this.shaderBundle.flatDepthTexture;
     this.syncTexelSize(texPresent);
     this.shaderBundle.uniforms.uEraMix.value = this.activePeriod === '1820' ? 1.0 : 0.0;
 
@@ -565,7 +567,7 @@ class VisorDeBolsilloApp {
         this.renderLoop.markDirty('texture-ready');
       };
 
-      const [nextPresent, next1820] = await Promise.all([
+      const [nextPresent, next1820, nextDepth] = await Promise.all([
         this.textureCache.getPanorama(nextSpace, 'present', {
           signal: controller.signal,
           onUpgradeReady: (hd) => applyNextHdUpgrade('present', hd),
@@ -574,14 +576,17 @@ class VisorDeBolsilloApp {
           signal: controller.signal,
           onUpgradeReady: (hd) => applyNextHdUpgrade('1820', hd),
         }),
+        this.textureCache.getDepthMap(nextSpace, controller.signal),
       ]);
 
       if (controller.signal.aborted) return;
       latestPresent = latestPresent ?? nextPresent;
       latest1820 = latest1820 ?? next1820;
+      const resolvedNextDepth = nextDepth ?? this.shaderBundle.flatDepthTexture;
 
       this.shaderBundle.uniforms.uTexNextPresent.value = latestPresent;
       this.shaderBundle.uniforms.uTexNext1820.value = latest1820;
+      this.shaderBundle.uniforms.uNextDepthMap.value = resolvedNextDepth;
 
       // Transición GLSL: 420 ms con empuje óptico radial al cruzar caminando, o 260 ms estándar
       const useWalkDolly = options.walkDolly === true;
@@ -609,6 +614,7 @@ class VisorDeBolsilloApp {
             const final1820 = latest1820 ?? next1820;
             this.shaderBundle.uniforms.uTexPresent.value = finalPresent;
             this.shaderBundle.uniforms.uTex1820.value = final1820;
+            this.shaderBundle.uniforms.uDepthMap.value = resolvedNextDepth;
             this.syncTexelSize(finalPresent);
             this.shaderBundle.uniforms.uRoomTransition.value = 0.0;
             this.shaderBundle.uniforms.uMotionBlur.value = 0.0;
@@ -770,6 +776,16 @@ class VisorDeBolsilloApp {
     } else {
       this.pitchRad = MathUtils.clamp(this.pitchRad, -1.32, 1.32);
     }
+
+    // Paralaje 2.5D en tiempo real: acopla mapa de profundidad al giro, inclinación y zancada
+    const initYaw = MathUtils.degToRad(this.activeSpace.initialCamera.yawDeg);
+    const relYaw = Math.atan2(Math.sin(this.yawRad - initYaw), Math.cos(this.yawRad - initYaw));
+    const walkZ = MathUtils.clamp(this.walkForwardDist / 4.4, 0, 1);
+    const swayX = this.walkRollRad * 32;
+    const bobParallaxY = this.walkBobY * 1.8;
+    const parallaxX = MathUtils.clamp(Math.sin(relYaw) * 0.72 + swayX, -1, 1);
+    const parallaxY = MathUtils.clamp(this.pitchRad * 1.15 + bobParallaxY, -0.8, 0.8);
+    this.shaderBundle.uniforms.uParallaxOffset.value.set(parallaxX, parallaxY, walkZ);
 
     // Posición física al caminar hacia adelante (genera paralaje 3D real frente a hotspots y muros)
     this.camera.position.set(

@@ -49,6 +49,7 @@ function cylPoint(
 }
 
 const PANO = '/assets/panoramas';
+const DEPTH = '/assets/depth';
 const HS = '/assets/images/hotspots';
 const THUMB = '/assets/images/thumbs';
 const CINEMA = '/assets/images/cinema';
@@ -79,6 +80,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/fachada-principal.webp`,
       mapCoord: { x: 16, y: 78 },
       projection: { type: 'cylindrical', hfovDeg: 175, aspectRatio: 2048 / 832, radius: 18 },
+      depthMapUrl: `${DEPTH}/fachada-principal-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/fachada-principal-1024.webp`,
@@ -230,6 +232,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/galeria-reliquias.webp`,
       mapCoord: { x: 40, y: 66 },
       projection: { type: 'cylindrical', hfovDeg: 265, aspectRatio: 2048 / 460, radius: 18 },
+      depthMapUrl: `${DEPTH}/galeria-reliquias-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/galeria-reliquias-1024.webp`,
@@ -381,6 +384,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/dormitorio-historico.webp`,
       mapCoord: { x: 74, y: 66 },
       projection: { type: 'cylindrical', hfovDeg: 265, aspectRatio: 2048 / 463, radius: 18 },
+      depthMapUrl: `${DEPTH}/dormitorio-historico-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/dormitorio-historico-1024.webp`,
@@ -499,6 +503,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/balcon-mirador.webp`,
       mapCoord: { x: 24, y: 40 },
       projection: { type: 'cylindrical', hfovDeg: 135, aspectRatio: 16 / 9, radius: 16 },
+      depthMapUrl: `${DEPTH}/balcon-mirador-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/balcon-mirador-1024.webp`,
@@ -616,6 +621,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/patio-mural.webp`,
       mapCoord: { x: 54, y: 38 },
       projection: { type: 'cylindrical', hfovDeg: 270, aspectRatio: 2048 / 456, radius: 18 },
+      depthMapUrl: `${DEPTH}/patio-mural-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/patio-mural-1024.webp`,
@@ -770,6 +776,7 @@ const RAW_CASA_MOTO_MENDEZ: Tour = {
       thumbnailUrl: `${THUMB}/jardin-pozo.webp`,
       mapCoord: { x: 82, y: 20 },
       projection: { type: 'cylindrical', hfovDeg: 265, aspectRatio: 2048 / 475, radius: 18 },
+      depthMapUrl: `${DEPTH}/jardin-pozo-depth.webp`,
       panoramas: {
         present: {
           mobile1024: `${PANO}/jardin-pozo-1024.webp`,
